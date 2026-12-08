@@ -17,7 +17,16 @@ a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "graphsuite" / "resources"), "graphsuite/resources")],
-    hiddenimports=["matplotlib.backends.backend_qtagg"],
+    # matplotlib loads the writer for each file type only when saving, so
+    # PyInstaller can't see them: list every format the app exports.
+    hiddenimports=[
+        "matplotlib.backends.backend_qtagg",
+        "matplotlib.backends.backend_agg",
+        "matplotlib.backends.backend_svg",
+        "matplotlib.backends.backend_pdf",
+        "PIL.JpegImagePlugin",
+        "PIL.PngImagePlugin",
+    ],
     excludes=[
         # Not used; keeps the build smaller and avoids Qt binding clashes.
         "tkinter", "PyQt5", "PySide2", "PySide6", "IPython", "jupyter",

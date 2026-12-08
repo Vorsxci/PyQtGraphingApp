@@ -42,8 +42,53 @@ def _install_error_dialog() -> None:
     sys.excepthook = hook
 
 
+def self_test(csv_path: str, out_dir: str) -> int:
+    """Exercise every export path (used by CI on the built exe).
+
+    Writes ``self-test.log`` in ``out_dir``; returns 0 when everything worked.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    log: list[str] = []
+    ok = True
+    try:
+        from PyQt6.QtWidgets import QApplication
+
+        from . import plotter
+        from .main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([sys.argv[0]])
+        w = MainWindow()
+        w.load_path(csv_path)
+        spec, df = w.current_spec(), w.registry.get(w.dataset_combo.currentText())
+        for ext in ("png", "jpg", "svg", "pdf"):
+            plotter.export(df, spec, str(out / f"graph.{ext}"), dpi=100)
+            log.append(f"graph.{ext} ok")
+        log.append(f"copy graph: {w.copy_graph()}")
+        w.sheets.setCurrentIndex(w.FIGURE_SHEET)
+        item = w.figure_tab.add_graph(w.graphs[0].uid)
+        if not item.svg:
+            raise RuntimeError(f"figure graph not drawn: {item.missing}")
+        for ext in ("png", "jpg", "svg"):
+            w.figure_tab.export(out / f"figure.{ext}", dpi=100)
+            log.append(f"figure.{ext} ok")
+        w.close()
+        app.processEvents()
+    except Exception:  # noqa: BLE001 - report anything
+        ok = False
+        log.append(traceback.format_exc())
+    log.append("PASS" if ok else "FAIL")
+    (out / "self-test.log").write_text("\n".join(log), encoding="utf-8")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
+    if len(argv) >= 4 and argv[1] == "--self-test":
+        import matplotlib
+
+        matplotlib.use("QtAgg")
+        return self_test(argv[2], argv[3])
     _set_windows_app_id()
 
     import matplotlib
