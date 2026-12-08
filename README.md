@@ -61,7 +61,9 @@ The chart tools follow Excel's layout:
 
 | Action | How |
 | --- | --- |
-| Switch between sheets | Tabs along the bottom, like Excel: **Data** (the table), **Graph** (the chart editor) and **Figure** (figure canvas, coming next) |
+| Switch between sheets | Tabs along the bottom, like Excel: **Data** (an editable table), **Graph** (the chart editor) and **Figure** (figure canvas, coming next) |
+| Edit data | **Data** sheet: type into cells (double-click or just start typing), `Ctrl+C`/`Ctrl+V` to and from Excel (pasting grows the table as needed), `Delete` clears. Right-click a cell or a row/column header to insert, delete or rename rows and columns. **New Table** starts an empty sheet to paste into. `Ctrl+Z` on the Data sheet undoes data edits |
+| Summary columns | Right-click › **Add Function…** (or the button): Average, Standard deviation, SEM, Median, Min, Max, Sum or Count of the columns you tick, row by row. Tick *Also add its standard deviation* to get a matching `<name> stdev` column that is linked as error bars. Function columns (shaded, marked ƒ) update whenever their inputs change; right-click to *Edit Function…* or *Convert to Values* |
 | Several graphs at once | Graph sub-tabs above the chart: **+** (`Ctrl+Shift+N`) adds one, double-click to rename, drag to reorder, right-click to duplicate or close. Each graph keeps its own settings and undo history |
 | Save the whole session | *File › Save Project* (`Ctrl+S`) writes one `.pgs` file holding the data and every graph; *Open Project…* (`Ctrl+Shift+O`) or dropping a `.pgs` on the exe reopens it. Your original CSVs are never modified |
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
@@ -82,7 +84,9 @@ Untick **Live update** for big files and press **Render** when ready.
 
 ![Graph sub-tabs and the bottom sheet tabs](docs/screenshot-graph-tabs.png)
 
-![The Data sheet](docs/screenshot-data-tab.png)
+![The Data sheet with Mean and Mean stdev function columns](docs/screenshot-data-tab.png)
+
+![Add Function](docs/screenshot-add-function.png)
 
 ![Tools: pinned point values, text and highlighter](docs/screenshot-tools.png)
 
@@ -142,7 +146,8 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw`, `export`, `render_png` (previews), `hit_test` (click-to-select), publication style | no |
 | `graphsuite/project.py` | `.pgs` project files (zip of `project.json` + each dataset as CSV), `GraphDoc` per graph | no |
 | `graphsuite/main_window.py` | Window: top bar, sheet tabs, graph sub-tabs, data panel, canvas + toolbar, Add Chart Element menu, project save/open, status bar | yes |
-| `graphsuite/data_view.py` | The Data sheet: spreadsheet view over the DataFrame (only visible cells are drawn) | yes |
+| `graphsuite/data_functions.py` | Function columns (`ColumnFunction` recipes: Average, Stdev, SEM, …) recomputed row by row | no |
+| `graphsuite/data_view.py` | The Data sheet: editable spreadsheet over the DataFrame (only visible cells are drawn), paste, Add Function dialog, data undo | yes |
 | `graphsuite/format_pane.py` | The Format pane | yes |
 | `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
 | `graphsuite/widgets.py` | Collapsible sections, colour picker | yes |
