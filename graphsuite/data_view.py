@@ -48,6 +48,7 @@ from .data_functions import (
     rows_deleted,
     rows_inserted,
 )
+from .icons import set_icon
 
 FUNCTION_TINT = QColor("#3a78d8")  # blended lightly into the app's own cell colour
 
@@ -373,9 +374,11 @@ class DataTab(QWidget):
         new_btn = QPushButton("New Table")
         new_btn.setToolTip("Start an empty table to type or paste data into")
         new_btn.clicked.connect(lambda: self.new_table())
+        set_icon(new_btn, "table_add")
         fn_btn = QPushButton("Add Function…")
         fn_btn.setToolTip("Add a live column: Average, Stdev, SEM, Min, Max, Count… of other columns")
         fn_btn.clicked.connect(lambda: self.add_function())
+        set_icon(fn_btn, "math_formula")
 
         self.model = DataFrameModel()
         self.model.editor = self.edit_cell

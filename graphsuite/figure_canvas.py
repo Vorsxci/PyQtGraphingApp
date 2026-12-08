@@ -18,7 +18,16 @@ import math
 import re
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -58,6 +67,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .icons import set_icon
 from .widgets import ColorButton, checkerboard
 
 MM = 72 / 25.4  # points per millimetre
@@ -704,18 +714,23 @@ class FigureTab(QWidget):
 
     def _build_toolbar(self) -> None:
         tb = self.toolbar = QToolBar()
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setIconSize(QSize(20, 20))
         self.graph_button = QToolButton()
         self.graph_button.setText("Insert Graph")
+        set_icon(self.graph_button, "chart_multiple")
+        self.graph_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.graph_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.graph_menu = QMenu(self)
         self.graph_menu.aboutToShow.connect(self._fill_graph_menu)
         self.graph_button.setMenu(self.graph_menu)
         tb.addWidget(self.graph_button)
-        tb.addAction("Image…", self.insert_image_dialog)
-        tb.addAction("Text", lambda: self.add_text())
+        set_icon(tb.addAction("Image…", self.insert_image_dialog), "image_add")
+        set_icon(tb.addAction("Text", lambda: self.add_text()), "text_add_t")
         shapes = QToolButton()
         shapes.setText("Shapes")
+        set_icon(shapes, "shapes")
+        shapes.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         shapes.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         m = QMenu(self)
         m.addAction("Rectangle", lambda: self.add_shape("rect"))
@@ -725,10 +740,12 @@ class FigureTab(QWidget):
         m.addAction("Arrow", lambda: self.add_line(arrow=True))
         shapes.setMenu(m)
         tb.addWidget(shapes)
-        tb.addAction("Paste", self.paste)
+        set_icon(tb.addAction("Paste", self.paste), "clipboard_paste")
         tb.addSeparator()
         arrange = QToolButton()
         arrange.setText("Arrange")
+        set_icon(arrange, "align_left")
+        arrange.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         arrange.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         m = QMenu(self)
         self.act_align_page = QAction("Align to Page", self, checkable=True)
@@ -755,6 +772,8 @@ class FigureTab(QWidget):
         tb.addWidget(arrange)
         labels = QToolButton()
         labels.setText("Panel Labels")
+        set_icon(labels, "text_case_title")
+        labels.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         labels.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         m = QMenu(self)
         for style in PANEL_STYLES:
@@ -765,15 +784,20 @@ class FigureTab(QWidget):
         labels.setMenu(m)
         tb.addWidget(labels)
         tb.addSeparator()
-        tb.addAction("Bring to Front", lambda: self.restack(front=True))
-        tb.addAction("Send to Back", lambda: self.restack(front=False))
-        tb.addAction("Delete", self.delete_selected)
+        set_icon(tb.addAction("Bring to Front", lambda: self.restack(front=True)), "position_to_front")
+        set_icon(tb.addAction("Send to Back", lambda: self.restack(front=False)), "position_to_back")
+        set_icon(tb.addAction("Delete", self.delete_selected), "delete")
         tb.addSeparator()
-        tb.addAction("−", lambda: self.view.set_zoom(self.view.zoom() / 1.25))
-        tb.addAction("Fit", self.zoom_fit)
-        tb.addAction("+", lambda: self.view.set_zoom(self.view.zoom() * 1.25))
+        for text, tip, name, slot in (
+                ("−", "Zoom out", "zoom_out", lambda: self.view.set_zoom(self.view.zoom() / 1.25)),
+                ("Fit", "Fit the page in the window", "zoom_fit", self.zoom_fit),
+                ("+", "Zoom in", "zoom_in", lambda: self.view.set_zoom(self.view.zoom() * 1.25))):
+            act = tb.addAction(text, slot)
+            act.setToolTip(tip)
+            set_icon(act, name)
+            tb.widgetForAction(act).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         tb.addSeparator()
-        tb.addAction("Export Figure…", self.export_dialog)
+        set_icon(tb.addAction("Export Figure…", self.export_dialog), "arrow_export_up")
 
     def _fill_graph_menu(self) -> None:
         self.graph_menu.clear()
