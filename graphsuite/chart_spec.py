@@ -144,8 +144,8 @@ class StyleOptions:
     marker_size: float = 5.0  # default for series without their own size
     bar_width: float = 0.8  # fraction of the category slot
     palette: str = "okabe-ito"
-    background: str = "#ffffff"  # chart area
-    plot_background: str = "#ffffff"  # plot area
+    background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
+    plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)
     figure_width_in: float = 6.4
     figure_height_in: float = 4.0
     dpi: int = 150
@@ -244,6 +244,7 @@ class Annotation:
     size: float | None = None  # font size; None -> chart font size
     bold: bool = False
     box: bool = False  # draw a box behind text
+    box_width: float | None = None  # text box width in points (wraps text); None = no wrap
     width: float = 2.0  # pen width (pt)
     alpha: float = 1.0  # < 1 for the highlighter
 

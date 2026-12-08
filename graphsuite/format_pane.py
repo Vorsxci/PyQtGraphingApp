@@ -252,8 +252,8 @@ class FormatPane(QWidget):
 
     def _color(self, sec, label: str, get: Callable[[], str | None],
                set_: Callable[[str | None], Any], auto_color: str | None = None,
-               allow_auto: bool = True) -> ColorButton:
-        w = ColorButton(get(), allow_auto=allow_auto, auto_color=auto_color)
+               allow_auto: bool = True, allow_none: bool = False) -> ColorButton:
+        w = ColorButton(get(), allow_auto=allow_auto, auto_color=auto_color, allow_none=allow_none)
         w.colorChanged.connect(lambda c: (set_(c), self._emit()))
         sec.add_row(label, w)
         return w
@@ -266,7 +266,8 @@ class FormatPane(QWidget):
         s = self.spec.style
         sec = self._section("Fill")
         self._color(sec, "Background", lambda: s.background,
-                    lambda c: setattr(s, "background", c or "#ffffff"), allow_auto=False)
+                    lambda c: setattr(s, "background", c or "#ffffff"), allow_auto=False,
+                    allow_none=True)
         sec = self._section("Text")
         self._combo(sec, "Font", {f: f for f in FONTS}, lambda: s.font_family,
                     lambda v: setattr(s, "font_family", v))
@@ -293,7 +294,8 @@ class FormatPane(QWidget):
         s, el = self.spec.style, self.spec.elements
         sec = self._section("Fill")
         self._color(sec, "Background", lambda: s.plot_background,
-                    lambda c: setattr(s, "plot_background", c or "#ffffff"), allow_auto=False)
+                    lambda c: setattr(s, "plot_background", c or "#ffffff"), allow_auto=False,
+                    allow_none=True)
         sec = self._section("Gridlines")
         self._check(sec, "Major horizontal", lambda: el.gridlines_major_y,
                     lambda v: setattr(el, "gridlines_major_y", v))

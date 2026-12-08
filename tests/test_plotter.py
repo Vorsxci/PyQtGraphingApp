@@ -229,3 +229,23 @@ def test_point_label_uses_category_names(wide_df):
     from graphsuite.transforms import prepare
     data = prepare(wide_df, ChartSpec(x="month", y=["north"]))
     assert plotter.format_point_label(2.0, 15.0, data) == "(Mar, 15)"
+
+
+def test_transparent_backgrounds_export(reps, tmp_path):
+    import matplotlib.image as mpimg
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="Time", y=["S1"])
+    spec.style.background = "none"
+    spec.style.plot_background = "none"
+    out = tmp_path / "t.png"
+    plotter.export(reps, spec, str(out))
+    img = mpimg.imread(out)
+    assert img.shape[2] == 4 and img[2, 2, 3] == 0  # corner pixel fully transparent
+    spec.style.background = "#ffeecc"
+    plotter.export(reps, spec, str(out))
+    img = mpimg.imread(out)
+    assert img[2, 2, 3] == 1 and abs(img[2, 2, 0] - 1.0) < 0.01 and abs(img[2, 2, 2] - 0.8) < 0.01
+
+
+def test_wrap_text():
+    out = plotter.wrap_text("The quick brown fox jumps over the lazy dog", 80, 10)
+    assert "\n" in out and out.replace("\n", " ") == "The quick brown fox jumps over the lazy dog"

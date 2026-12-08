@@ -120,7 +120,9 @@ def export(df: pd.DataFrame, spec: ChartSpec, path: str, dpi: int | None = None)
     if dpi is None:
         dpi = 300 if str(path).lower().endswith(".png") else spec.style.dpi
     with publication_style(spec.style):
-        fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor())
+        # "No fill" backgrounds stay transparent in PNG/SVG/PDF.
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor(),
+                    edgecolor="none")
     return fig
 
 
@@ -645,12 +647,50 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
                                       lw=0.6, alpha=0.85))
             t.set_gid(gid)
         elif a.kind == "text" and a.text:
-            bbox = dict(boxstyle="round,pad=0.3", fc="white", ec=a.color or "#333333",
+            size = a.size or fs
+            weight = "bold" if a.bold else "normal"
+            text = a.text
+            if a.box_width:
+                text = wrap_text(text, a.box_width, size, weight, spec.style.font_family)
+            bbox = dict(boxstyle="square,pad=0.3", fc="white", ec=a.color or "#333333",
                         lw=0.8) if a.box else None
-            t = ax.text(a.x, a.y, a.text, transform=trans, fontsize=a.size or fs,
-                        color=a.color or "#000000", fontweight="bold" if a.bold else "normal",
-                        ha="left", va="baseline", clip_on=False, bbox=bbox, zorder=6)
+            # (x, y) is the top-left corner of the text box, as in Office apps.
+            t = ax.text(a.x, a.y, text, transform=trans, fontsize=size,
+                        color=a.color or "#000000", fontweight=weight, ha="left", va="top",
+                        linespacing=1.25, clip_on=False, bbox=bbox, zorder=6)
             t.set_gid(gid)
+
+
+def wrap_text(text: str, width_pt: float, size: float, weight: str = "normal",
+              family: str = "sans-serif") -> str:
+    """Word-wrap ``text`` so no line is wider than ``width_pt`` points."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextToPath
+
+    prop = FontProperties(size=size, weight=weight, family=family)
+    measure = TextToPath()
+
+    def width(s: str) -> float:
+        return measure.get_text_width_height_descent(s, prop, ismath=False)[0] if s else 0.0
+
+    out: list[str] = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split(" "):
+            trial = f"{line} {word}" if line else word
+            if line and width(trial) > width_pt:
+                out.append(line)
+                line = word
+            else:
+                line = trial
+            while width(line) > width_pt and len(line) > 1:  # one very long word: hard-break
+                cut = len(line) - 1
+                while cut > 1 and width(line[:cut]) > width_pt:
+                    cut -= 1
+                out.append(line[:cut])
+                line = line[cut:]
+        out.append(line)
+    return "\n".join(out)
 
 
 def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: ChartSpec,

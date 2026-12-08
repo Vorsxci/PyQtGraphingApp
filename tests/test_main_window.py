@@ -120,9 +120,7 @@ def _fire(w, name, xy, button=1):
     w.canvas.draw()
 
 
-def test_tools_pin_points_add_text_and_draw(window, monkeypatch):
-    import graphsuite.tools as tools
-
+def test_tools_pin_points_add_text_and_draw(window):
     w = window
     w.load_path(EXAMPLES / "replicate_timecourse.csv")
     w.set_chart_type("X Y (Scatter)", "Scatter with Smooth Lines and Markers")
@@ -140,11 +138,14 @@ def test_tools_pin_points_add_text_and_draw(window, monkeypatch):
     assert w.spec.annotations == []
 
     w.tool_palette.set_active("text")
-    monkeypatch.setattr(tools.QInputDialog, "getMultiLineText", staticmethod(lambda *a, **k: ("Note", True)))
     _fire(w, "button_press_event", px(200, 60))
+    ed = w.annotator.editor
+    assert ed is not None and not ed.isHidden()  # floating box, typed into live
+    ed.edit.setPlainText("Note")
+    ed.finished.emit()  # Esc / Ctrl+Enter
+    assert w.annotator.editor is None
     a = w.spec.annotations[-1]
-    assert (a.kind, a.text, a.coords) == ("text", "Note", "data")
-    assert w.format_pane.current_target() == "annotation:0"
+    assert (a.kind, a.text, a.coords) == ("text", "Note", "data") and a.box_width > 0
 
     w.tool_palette.set_active("pen")
     w.tool_palette.highlighter.setChecked(True)
@@ -154,9 +155,96 @@ def test_tools_pin_points_add_text_and_draw(window, monkeypatch):
     stroke = w.spec.annotations[-1]
     assert stroke.kind == "stroke" and len(stroke.points) >= 2 and stroke.alpha < 1
 
-    w.annotator.undo()
+    w.undo()
     assert [a.kind for a in w.spec.annotations] == ["text"]
     w.annotator.clear()
     assert w.spec.annotations == []
     w.tool_palette.set_active(None)
     assert w.annotator.tool is None
+
+
+def test_text_box_move_resize_and_wrap(window):
+    from PyQt6.QtCore import QPoint
+
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.canvas.draw()
+    px = lambda x, y: w.figure.axes[0].transData.transform((x, y))  # noqa: E731
+    w.tool_palette.set_active("text")
+    _fire(w, "button_press_event", px(100, 60))
+    ed = w.annotator.editor
+    ed.edit.setPlainText("A rather long note that should wrap inside the box")
+    first = (w.spec.annotations[-1].x, w.spec.annotations[-1].y)
+    ed.move(ed.pos() + QPoint(40, 30))  # drag
+    ed._text_width = 90  # side handle
+    ed._fit_height()
+    w.annotator.commit_text()
+    a = w.spec.annotations[-1]
+    assert a.x > first[0] and a.y < first[1]  # moved right and down
+    text = next(t for t in w.figure.axes[0].texts if t.get_gid() == "annotation:0")
+    assert "\n" in text.get_text()  # wrapped to the box width
+
+    # Clicking the text again with the text tool reopens it for editing.
+    w.canvas.draw()
+    bb = text.get_window_extent()
+    _fire(w, "button_press_event", ((bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2))
+    assert w.annotator.editor is not None and "rather long" in w.annotator.editor.text()
+    w.annotator.editor.edit.setPlainText("")
+    w.annotator.commit_text()  # emptied: deleted
+    assert w.spec.annotations == []
+
+
+def test_click_to_format_toggle(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter with Straight Lines and Markers")
+    w.canvas.draw()
+    px = lambda x, y: w.figure.axes[0].transData.transform((x, y))  # noqa: E731
+    w.format_pane.select("chart_area")
+    w.act_click_format.setChecked(False)
+    _fire(w, "button_press_event", px(60, 74.8))
+    assert w.format_pane.current_target() == "chart_area"  # misclick does nothing
+    w.act_click_format.setChecked(True)
+    _fire(w, "button_press_event", px(60, 74.8))
+    assert w.format_pane.current_target() == "series:S1"
+    w.tool_palette.set_active("crosshair")
+    assert not w.act_click_format.isEnabled()  # paused while a tool is active
+    w.tool_palette.set_active(None)
+    assert w.act_click_format.isEnabled()
+
+
+def test_app_wide_undo_redo(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter")
+    w._last_push = 0
+    w.set_chart_type("Bar/Column", "Clustered Column")
+    w._last_push = 0
+    w._set_element("legend", "top")
+    w.spec.series_style("S1").color = "#ff0000"  # a Format pane edit
+    w._last_push = 0  # don't fold with the previous step
+    w.render()
+    w.agg_combo.setCurrentText("mean")  # data mapping edit
+    w._last_push = 0
+    w.render()
+
+    w.undo()
+    assert w.spec.transforms["aggregate"] == "none" and w.agg_combo.currentText() == "none"
+    w.undo()
+    assert w.spec.series["S1"].color is None
+    w.undo()
+    assert w.spec.elements.legend == "best"
+    w.undo()
+    assert (w.spec.chart_family, w.spec.variant) == ("X Y (Scatter)", "Scatter")
+    w.redo()
+    assert w.spec.chart_family == "Bar/Column"
+    assert w.chart_label.text() == "Bar/Column › Clustered Column"
+
+    # zoom/pan: undo restores the previous view
+    ax = w.figure.axes[0]
+    before = (ax.get_xlim(), ax.get_ylim())
+    w._view_before = before
+    ax.set_xlim(0, 2)
+    w._canvas_released(None)
+    w.undo()
+    assert (w.figure.axes[0].get_xlim(), w.figure.axes[0].get_ylim()) == before

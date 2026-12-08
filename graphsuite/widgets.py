@@ -22,7 +22,24 @@ THEME_COLORS = [
 ]
 
 
+def checkerboard(size: int = 16, cell: int = 8) -> QPixmap:
+    """Grey/white checks, the usual way to show 'transparent'."""
+    from PyQt6.QtGui import QPainter
+
+    pm = QPixmap(size, size)
+    pm.fill(QColor("#ffffff"))
+    p = QPainter(pm)
+    for y in range(0, size, cell):
+        for x in range(0, size, cell):
+            if (x // cell + y // cell) % 2:
+                p.fillRect(x, y, cell, cell, QColor("#d9d9d9"))
+    p.end()
+    return pm
+
+
 def swatch_icon(color: str | None, size: int = 14) -> QIcon:
+    if color == "none":
+        return QIcon(checkerboard(size, max(2, size // 4)))
     pm = QPixmap(size, size)
     if color:
         pm.fill(QColor(color))
@@ -80,7 +97,8 @@ class ColorButton(QToolButton):
     colorChanged = pyqtSignal(object)  # str | None
 
     def __init__(self, color: str | None = None, allow_auto: bool = True,
-                 auto_color: str | None = None, parent: QWidget | None = None) -> None:
+                 auto_color: str | None = None, allow_none: bool = False,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._color = color
         self._auto_color = auto_color
@@ -89,6 +107,10 @@ class ColorButton(QToolButton):
         menu = QMenu(self)
         if allow_auto:
             menu.addAction(swatch_icon(None), "Automatic", lambda: self.set_color(None, emit=True))
+            menu.addSeparator()
+        if allow_none:
+            menu.addAction(swatch_icon("none"), "No Fill (transparent)",
+                           lambda: self.set_color("none", emit=True))
             menu.addSeparator()
         for c in THEME_COLORS:
             menu.addAction(swatch_icon(c), c, lambda c=c: self.set_color(c, emit=True))
@@ -107,7 +129,8 @@ class ColorButton(QToolButton):
             self.colorChanged.emit(color)
 
     def _more(self) -> None:
-        start = QColor(self._color or self._auto_color or "#000000")
+        current = self._color if self._color != "none" else None
+        start = QColor(current or self._auto_color or "#000000")
         c = QColorDialog.getColor(start, self, "Choose colour")
         if c.isValid():
             self.set_color(c.name(), emit=True)
@@ -115,4 +138,4 @@ class ColorButton(QToolButton):
     def _refresh(self) -> None:
         shown = self._color or self._auto_color
         self.setIcon(swatch_icon(shown))
-        self.setText(self._color or "Automatic")
+        self.setText("No Fill" if self._color == "none" else (self._color or "Automatic"))
