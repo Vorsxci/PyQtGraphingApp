@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import uuid
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,7 @@ class GraphDoc:
     spec: dict  # ChartSpec.to_dict()
     undo: list = field(default_factory=list)
     redo: list = field(default_factory=list)
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex)  # figures refer to graphs by this
 
 
 @dataclass
@@ -46,6 +48,7 @@ class Project:
     datasets: list[DatasetRecord] = field(default_factory=list)
     graphs: list[GraphDoc] = field(default_factory=list)
     active_graph: int = 0
+    figure: dict = field(default_factory=dict)  # FigureTab.to_dict()
 
 
 def save_project(path: str | Path, project: Project) -> Path:
@@ -58,8 +61,9 @@ def save_project(path: str | Path, project: Project) -> Path:
         "datasets": [{"key": d.key, "source": d.source, "file": f"data/{i}.csv",
                       "functions": d.functions}
                      for i, d in enumerate(project.datasets)],
-        "graphs": [{"name": g.name, "spec": g.spec} for g in project.graphs],
+        "graphs": [{"name": g.name, "uid": g.uid, "spec": g.spec} for g in project.graphs],
         "active_graph": project.active_graph,
+        "figure": project.figure,
     }
     tmp = path.with_name(path.name + ".tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -81,6 +85,8 @@ def load_project(path: str | Path) -> Project:
             df = pd.read_csv(io.BytesIO(zf.read(d["file"])))
             datasets.append(DatasetRecord(key=d["key"], source=d.get("source", ""), df=df,
                                           functions=list(d.get("functions", []))))
-    graphs = [GraphDoc(name=g["name"], spec=g["spec"]) for g in meta.get("graphs", [])]
+    graphs = [GraphDoc(name=g["name"], spec=g["spec"], uid=g.get("uid") or uuid.uuid4().hex)
+              for g in meta.get("graphs", [])]
     active = int(meta.get("active_graph", 0))
-    return Project(datasets, graphs, min(max(active, 0), max(len(graphs) - 1, 0)))
+    return Project(datasets, graphs, min(max(active, 0), max(len(graphs) - 1, 0)),
+                   dict(meta.get("figure") or {}))

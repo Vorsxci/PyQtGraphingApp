@@ -1,0 +1,151 @@
+"""The Figure sheet: live graphs, items, undo, export and saving."""
+
+import pytest
+
+pytest.importorskip("PyQt6.QtWidgets")
+
+from PyQt6.QtCore import QPointF, QRectF, QSettings  # noqa: E402
+from PyQt6.QtGui import QImage  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from conftest import EXAMPLES  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp(tmp_path_factory):
+    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope,
+                      str(tmp_path_factory.mktemp("settings")))
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def window(qapp):
+    from graphsuite.main_window import MainWindow
+
+    w = MainWindow()
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.sheets.setCurrentIndex(w.FIGURE_SHEET)
+    yield w
+    w.close()
+
+
+def test_live_graph_follows_edits_and_resizes(window):
+    from graphsuite.figure_canvas import MM, GraphItem
+
+    w, f = window, window.figure_tab
+    item = f.add_graph(w.graphs[0].uid)
+    assert isinstance(item, GraphItem) and item.svg and item.svg.lstrip().startswith(b"<?xml")
+    first = item.svg
+    w.sheets.setCurrentIndex(w.GRAPH_SHEET)
+    w.set_chart_type("Bar/Column", "Clustered Column")
+    w.sheets.setCurrentIndex(w.FIGURE_SHEET)
+    assert item.svg != first  # redrawn from the edited graph
+    second = item.svg
+    item.set_geometry(0, 0, 60 * MM, 40 * MM)
+    f._after_mouse()  # what releasing the mouse after a resize does
+    assert item.svg != second and b'width="170.' in item.svg  # drawn at the new size (60 mm)
+
+    w.data_tab.paste("999")  # data edits show too
+    f.refresh_graphs()
+    assert item.svg != second
+
+    w.close_graph(0) if len(w.graphs) > 1 else None
+    w.new_graph()
+    w.close_graph(0)
+    w.sheets.setCurrentIndex(w.FIGURE_SHEET)
+    assert item.svg is None and "closed" in item.missing
+
+
+def test_items_undo_and_layers(window):
+    from graphsuite.figure_canvas import LineItem, ShapeItem, TextItem
+
+    f = window.figure_tab
+    t = f.add_text("Panel A", 12)
+    s = f.add_shape("ellipse")
+    ln = f.add_line(arrow=True)
+    assert isinstance(t, TextItem) and isinstance(s, ShapeItem) and isinstance(ln, LineItem)
+    assert [i.kind for i in f.items()] == ["text", "shape", "line"]
+    f.scene.clearSelection()
+    t.setSelected(True)
+    f.restack(front=True)
+    assert [i.kind for i in f.items()] == ["shape", "line", "text"]
+    f.delete_selected()
+    assert [i.kind for i in f.items()] == ["shape", "line"]
+    window.undo()
+    assert [i.kind for i in f.items()] == ["shape", "line", "text"]
+    assert f.items()[-1].toPlainText() == "Panel A"
+    window.redo()
+    assert len(f.items()) == 2
+    s2 = f.items()[0]
+    s2.setSelected(True)
+    f.duplicate_selected()
+    assert len(f.items()) == 3
+
+
+def test_resize_handles_and_aspect(window):
+    from graphsuite.figure_canvas import ShapeItem
+
+    f = window.figure_tab
+    s = f.add_shape("rect")
+    s.set_geometry(10, 10, 100, 50)
+    s.resize_to("br", QRectF(10, 10, 100, 50), 50, 50)
+    assert (s.w, s.h) == (150, 100)
+    s.resize_to("tl", QRectF(10, 10, 100, 50), 20, 10)
+    assert (s.pos().x(), s.pos().y(), s.w, s.h) == (30, 20, 80, 40)
+    s.resize_to("br", QRectF(10, 10, 100, 50), 100, 0, keep=True)
+    assert s.w / s.h == pytest.approx(2.0)
+    assert isinstance(s, ShapeItem)
+
+
+def test_page_presets_scale_and_crop(window):
+    from graphsuite.figure_canvas import MM
+
+    f = window.figure_tab
+    f.set_page_size(100, 100)
+    s = f.add_shape("rect")
+    s.set_geometry(10 * MM, 10 * MM, 40 * MM, 40 * MM)
+    f.set_page_size(50, 80, scale_content=True)
+    assert s.w == pytest.approx(20 * MM)
+    f.fit_page_to_content(margin_mm=2)
+    w_mm, h_mm = f.page_size_mm()
+    assert w_mm == pytest.approx(24) and h_mm == pytest.approx(24)
+
+
+def test_export_png_jpg_svg(window, tmp_path):
+    from graphsuite.figure_canvas import MM
+
+    w, f = window, window.figure_tab
+    f.set_page_size(100, 60)
+    g = f.add_graph(w.graphs[0].uid)
+    g.set_geometry(0, 0, 100 * MM, 60 * MM)
+    f.add_text("A", 12).setPos(QPointF(2, 2))
+    f.set_background("none")
+    png = f.export(tmp_path / "fig.png", dpi=300)
+    img = QImage(str(png))
+    assert (img.width(), img.height()) == (round(100 / 25.4 * 300), round(60 / 25.4 * 300))
+    assert img.hasAlphaChannel()
+    jpg = f.export(tmp_path / "fig.jpg", dpi=150)
+    assert QImage(str(jpg)).width() == round(100 / 25.4 * 150)
+    svg = f.export(tmp_path / "fig.svg").read_text()
+    assert 'width="100.000mm"' in svg and "<svg" not in svg[svg.find("<svg") + 4:]  # one root, no nesting
+    assert svg.count('id="graph') == 1 and ">A<" in svg  # text stays text
+
+
+def test_figure_saved_in_project(window, tmp_path):
+    from graphsuite.main_window import MainWindow
+
+    w, f = window, window.figure_tab
+    f.set_page_size(89, 70)
+    f.add_graph(w.graphs[0].uid)
+    f.add_text("Hello", 9)
+    assert w._write_project(tmp_path / "fig.pgs")
+    w2 = MainWindow()
+    try:
+        w2.open_project(tmp_path / "fig.pgs")
+        f2 = w2.figure_tab
+        assert [i.kind for i in f2.items()] == ["graph", "text"]
+        assert f2.items()[0].uid == w2.graphs[0].uid and f2.items()[0].svg
+        assert f2.page_size_mm() == pytest.approx((89, 70), abs=1e-3)
+        assert not f2.can_undo()
+    finally:
+        w2.close()

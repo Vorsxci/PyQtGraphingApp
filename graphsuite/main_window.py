@@ -66,6 +66,7 @@ from .data_loader import (
 )
 from .data_functions import ColumnFunction
 from .data_view import DataTab
+from .figure_canvas import FigureTab
 from .format_pane import FormatPane
 from .project import EXTENSION, DatasetRecord, GraphDoc, Project, load_project, save_project
 from .tools import AnnotationController, ToolPalette
@@ -146,10 +147,11 @@ class MainWindow(QMainWindow):
         self.data_tab.columnRenamed.connect(self._column_renamed)
         self.data_tab.undoChanged.connect(self._update_undo_actions)
         self.data_tab.status.connect(self.render_label.setText)
-        self.figure_tab = QLabel("Figure canvas: coming next.\n\n"
-                                 "Lay out graphs, images, shapes and text here, then export.")
-        self.figure_tab.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.figure_tab.setStyleSheet("color: #777; font-size: 14px;")
+        self.figure_tab = FigureTab(_GraphProvider(self))
+        self.figure_tab.changed.connect(self._set_dirty)
+        self.figure_tab.undoChanged.connect(self._update_undo_actions)
+        self.figure_tab.status.connect(self.render_label.setText)
+        self.figure_tab.editGraph.connect(self.show_graph)
         self.sheets = QTabWidget()
         self.sheets.setTabPosition(QTabWidget.TabPosition.South)
         self.sheets.setDocumentMode(True)
@@ -748,14 +750,20 @@ class MainWindow(QMainWindow):
         self._committed = state
 
     def undo(self) -> None:
-        if self.sheets.currentIndex() == self.DATA_SHEET:
+        sheet = self.sheets.currentIndex()
+        if sheet == self.DATA_SHEET:
             self.data_tab.undo()
+        elif sheet == self.FIGURE_SHEET:
+            self.figure_tab.undo()
         else:
             self._step(self._undo, self._redo, "Undo")
 
     def redo(self) -> None:
-        if self.sheets.currentIndex() == self.DATA_SHEET:
+        sheet = self.sheets.currentIndex()
+        if sheet == self.DATA_SHEET:
             self.data_tab.redo()
+        elif sheet == self.FIGURE_SHEET:
+            self.figure_tab.redo()
         else:
             self._step(self._redo, self._undo, "Redo")
 
@@ -825,6 +833,9 @@ class MainWindow(QMainWindow):
         if sheet == self.DATA_SHEET:  # Ctrl+Z on the Data sheet undoes data edits
             self.act_undo.setEnabled(self.data_tab.can_undo())
             self.act_redo.setEnabled(self.data_tab.can_redo())
+        elif sheet == self.FIGURE_SHEET:
+            self.act_undo.setEnabled(self.figure_tab.can_undo())
+            self.act_redo.setEnabled(self.figure_tab.can_redo())
         else:
             on_graph = sheet == self.GRAPH_SHEET
             self.act_undo.setEnabled(on_graph and bool(self._undo))
@@ -852,6 +863,27 @@ class MainWindow(QMainWindow):
         self._update_undo_actions()
         if index == self.DATA_SHEET:
             self.data_tab.refresh(self.dataset_combo.currentText())
+        elif index == self.FIGURE_SHEET:
+            self._stash_graph()
+            first = not getattr(self, "_figure_shown", False)
+            self._figure_shown = True
+            self.figure_tab.refresh_graphs()  # live graphs pick up any edits
+            if first:
+                QTimer.singleShot(0, self.figure_tab.zoom_fit)
+
+    def show_graph(self, uid: str) -> None:
+        """Open graph ``uid`` on the Graph sheet."""
+        for i, doc in enumerate(self.graphs):
+            if doc.uid == uid:
+                self.sheets.setCurrentIndex(self.GRAPH_SHEET)
+                self.graph_bar.setCurrentIndex(i)
+                return
+
+    def graph_spec(self, uid: str) -> dict | None:
+        for i, doc in enumerate(self.graphs):
+            if doc.uid == uid:
+                return self.spec.to_dict() if i == self.active_graph else doc.spec
+        return None
 
     def _stash_graph(self) -> None:
         """Copy the open graph's state back into its GraphDoc."""
@@ -1028,7 +1060,7 @@ class MainWindow(QMainWindow):
         self._stash_graph()
         datasets = [DatasetRecord(key, str(ds.path or ""), ds.df, [f.to_dict() for f in ds.functions])
                     for key, ds in self.registry.datasets.items()]
-        return Project(datasets, list(self.graphs), self.active_graph)
+        return Project(datasets, list(self.graphs), self.active_graph, self.figure_tab.to_dict())
 
     def save_project(self) -> bool:
         if self.project_path is None:
@@ -1114,6 +1146,7 @@ class MainWindow(QMainWindow):
         if not len(self.registry):
             self.data_label.setText("No dataset loaded")
         self._activate_graph(project.active_graph)
+        self.figure_tab.from_dict(project.figure)  # after the graphs, so it can draw them
         self.project_path = path
         self._dirty = False
         self._update_title()
@@ -1197,3 +1230,39 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", str(exc))
             return
         self.render_label.setText(f"Exported {Path(path).name}")
+
+
+class _GraphProvider:
+    """What the Figure sheet needs to know about the window's graphs."""
+
+    def __init__(self, window: MainWindow) -> None:
+        self.w = window
+
+    def graphs(self) -> list[tuple[str, str]]:
+        return [(g.uid, g.name) for g in self.w.graphs]
+
+    def _spec_and_data(self, uid: str):
+        d = self.w.graph_spec(uid)
+        if d is None:
+            return None, None
+        key = d.get("dataset_key")
+        df = self.w.registry.get(key) if key in self.w.registry else None
+        return d, df
+
+    def graph_token(self, uid: str) -> str | None:
+        import json
+
+        import pandas as pd
+
+        d, df = self._spec_and_data(uid)
+        if d is None:
+            return None
+        data = "" if df is None else str(int(pd.util.hash_pandas_object(df, index=False).sum())) \
+            + "|" + "|".join(map(str, df.columns))
+        return json.dumps(d, sort_keys=True, default=str) + data
+
+    def render_svg(self, uid: str, w_pt: float, h_pt: float) -> bytes | None:
+        d, df = self._spec_and_data(uid)
+        if d is None or df is None:
+            return None
+        return plotter.render_svg(df, ChartSpec.from_dict(d), w_pt / 72, h_pt / 72)

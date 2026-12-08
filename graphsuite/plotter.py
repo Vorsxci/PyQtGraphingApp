@@ -126,6 +126,27 @@ def export(df: pd.DataFrame, spec: ChartSpec, path: str, dpi: int | None = None)
     return fig
 
 
+def render_svg(df: pd.DataFrame, spec: ChartSpec, width_in: float, height_in: float) -> bytes:
+    """Render ``spec`` as SVG at exactly ``width_in`` x ``height_in``.
+
+    Used by the Figure sheet: the size is the size on the page, so fonts keep
+    their point size. Text is drawn as outlines so it looks the same wherever
+    the SVG is shown.
+    """
+    import io
+
+    import matplotlib
+
+    sized = spec.copy()
+    sized.style.figure_width_in = max(0.3, width_in)
+    sized.style.figure_height_in = max(0.3, height_in)
+    fig = render(df, sized)
+    buf = io.BytesIO()
+    with publication_style(sized.style), matplotlib.rc_context({"svg.fonttype": "path"}):
+        fig.savefig(buf, format="svg", facecolor=fig.get_facecolor(), edgecolor="none")
+    return buf.getvalue()
+
+
 def render_png(df: pd.DataFrame, spec: ChartSpec, width_px: int, height_px: int,
                dpi: int = 100) -> bytes:
     """Render ``spec`` to PNG bytes of ``width_px`` x ``height_px``.
