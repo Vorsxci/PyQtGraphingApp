@@ -529,6 +529,8 @@ def test_graph_delete_elements_and_context_menu(window):
     assert w.delete_element("errorbars:S1") and not w.spec.series["S1"].error_bars_visible
     assert w.delete_element("trendline:S2") and w.spec.series["S2"].trendline == "none"
     assert not any(gid == "errorbars:S1" for gid in _gids(w))
+    w._set_element("error_bars", "custom")
+    assert w.spec.series["S1"].error_bars_visible
     assert w.delete_element("series:S3") and "S3" not in w.current_spec().y
     assert not w.delete_element("chart_area")
 

@@ -852,6 +852,9 @@ class MainWindow(QMainWindow):
 
     def _set_element(self, attr: str, value) -> None:
         setattr(self.spec.elements, attr, value)
+        if attr == "error_bars":  # choosing error bars again brings back deleted ones
+            for st in self.spec.series.values():
+                st.error_bars_visible = True
         if attr == "error_bars" and value == "custom":
             self._link_error_columns()
         self.render()
