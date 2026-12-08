@@ -7,14 +7,18 @@ Layout (Excel-like):
 * Left: data mapping (dataset, X, Y series, group, aggregation).
 * Centre: matplotlib toolbar + canvas. Click any part of the chart to format it.
 * Right: the **Format** pane for the selected element.
-* Bottom: status bar (dataset summary, chart summary, render status).
+* Bottom: Excel-like sheet tabs (Data | Graph | Figure) above the status bar.
 
-The window owns one :class:`ChartSpec` (``self.spec``); every control edits it
-and the Qt-free plotter draws it.
+The Graph tab has its own row of graph sub-tabs. Each graph keeps its own
+spec and undo history (:class:`GraphDoc`); the window edits the open one as
+``self.spec`` and the Qt-free plotter draws it. Only the open graph is drawn,
+so having many graphs costs nothing. A whole session (data + graphs) saves
+as one ``.pgs`` project file.
 """
 
 from __future__ import annotations
 
+import copy
 import time
 from pathlib import Path
 
@@ -30,6 +34,8 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -39,6 +45,8 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QTabBar,
+    QTabWidget,
     QToolBar,
     QToolButton,
     QVBoxLayout,
@@ -56,7 +64,9 @@ from .data_loader import (
     numeric_columns,
     summarize,
 )
+from .data_view import DataTab
 from .format_pane import FormatPane
+from .project import EXTENSION, DatasetRecord, GraphDoc, Project, load_project, save_project
 from .tools import AnnotationController, ToolPalette
 
 NONE = "(none)"
@@ -90,7 +100,6 @@ def _get_path(d: dict, path: str):
 class MainWindow(QMainWindow):
     def __init__(self, registry: DatasetRegistry | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("PubliGraph Suite")
         self.resize(1440, 860)
         self.registry = registry or DatasetRegistry()
         self.settings = QSettings("GraphSuite", "GraphSuite")  # old key kept so saved settings survive the rename
@@ -107,6 +116,10 @@ class MainWindow(QMainWindow):
         self._generation = 0  # bumps on every redraw; zoom/pan entries are tied to one
         self._view_before = None
         self._last_paths: set[str] = set()
+        self.graphs: list[GraphDoc] = [GraphDoc("Graph 1", self.spec.to_dict(), self._undo, self._redo)]
+        self.active_graph = 0
+        self.project_path: Path | None = None
+        self._dirty = False
 
         self._render_timer = QTimer(self, singleShot=True, interval=150)
         self._render_timer.timeout.connect(self.render)
@@ -124,8 +137,28 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.stage)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([280, 900])
-        self.setCentralWidget(splitter)
+
+        # Excel-style sheet tabs along the bottom.
+        self.data_tab = DataTab(self.registry)
+        self.figure_tab = QLabel("Figure canvas: coming next.\n\n"
+                                 "Lay out graphs, images, shapes and text here, then export.")
+        self.figure_tab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.figure_tab.setStyleSheet("color: #777; font-size: 14px;")
+        self.sheets = QTabWidget()
+        self.sheets.setTabPosition(QTabWidget.TabPosition.South)
+        self.sheets.setDocumentMode(True)
+        self.sheets.addTab(self.data_tab, "Data")
+        self.sheets.addTab(splitter, "Graph")
+        self.sheets.addTab(self.figure_tab, "Figure")
+        self.sheets.setCurrentIndex(self.GRAPH_SHEET)
+        self._format_was_visible = True
+        self._last_sheet = self.GRAPH_SHEET
+        self.sheets.currentChanged.connect(self._sheet_changed)
+        self.setCentralWidget(self.sheets)
         self._show_placeholder()
+        self._update_title()
+
+    DATA_SHEET, GRAPH_SHEET, FIGURE_SHEET = range(3)
 
     # ------------------------------------------------------------------
     # Construction
@@ -146,9 +179,37 @@ class MainWindow(QMainWindow):
         self.canvas.mpl_connect("button_press_event", self._canvas_clicked)
         self.canvas.mpl_connect("button_release_event", self._canvas_released)
         self.nav_toolbar = NavigationToolbar2QT(self.canvas, self)
+
+        # Graph sub-tabs: one per graph, with a "+" button to add another.
+        self.graph_bar = QTabBar()
+        self.graph_bar.setDocumentMode(True)
+        self.graph_bar.setMovable(True)
+        self.graph_bar.setExpanding(False)
+        self.graph_bar.setTabsClosable(True)
+        self.graph_bar.addTab("Graph 1")
+        self.graph_bar.currentChanged.connect(self._switch_graph)
+        self.graph_bar.tabMoved.connect(self._graph_moved)
+        self.graph_bar.tabCloseRequested.connect(self.close_graph)
+        self.graph_bar.tabBarDoubleClicked.connect(self.rename_graph)
+        self.graph_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.graph_bar.customContextMenuRequested.connect(self._graph_menu)
+        add = QToolButton()
+        add.setText("+")
+        add.setToolTip("New graph (Ctrl+Shift+N)")
+        add.setAutoRaise(True)
+        add.clicked.connect(self.new_graph)
+        tabs_row = QWidget()
+        row = QHBoxLayout(tabs_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        row.addWidget(self.graph_bar)
+        row.addWidget(add)
+        row.addStretch(1)
+
         self.stage = QWidget()
         lay = QVBoxLayout(self.stage)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(tabs_row)
         lay.addWidget(self.nav_toolbar)
         lay.addWidget(self.canvas, 1)
 
@@ -223,10 +284,29 @@ class MainWindow(QMainWindow):
         self.act_click_format.toggled.connect(
             lambda v: self.settings.setValue("click_to_format", bool(v)))
 
+        self.act_new_project = QAction("New Project", self, shortcut=QKeySequence.StandardKey.New)
+        self.act_new_project.triggered.connect(self.new_project)
+        self.act_open_project = QAction("Open Project…", self, shortcut=QKeySequence("Ctrl+Shift+O"))
+        self.act_open_project.triggered.connect(self.open_project)
+        self.act_save = QAction("Save Project", self, shortcut=QKeySequence.StandardKey.Save)
+        self.act_save.triggered.connect(self.save_project)
+        self.act_save_as = QAction("Save Project As…", self, shortcut=QKeySequence("Ctrl+Shift+S"))
+        self.act_save_as.triggered.connect(self.save_project_as)
+        self.act_new_graph = QAction("New Graph", self, shortcut=QKeySequence("Ctrl+Shift+N"))
+        self.act_new_graph.triggered.connect(self.new_graph)
+        self.act_dup_graph = QAction("Duplicate Graph", self)
+        self.act_dup_graph.triggered.connect(lambda: self.duplicate_graph(self.active_graph))
+
         file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(self.act_new_project)
+        file_menu.addAction(self.act_open_project)
+        file_menu.addAction(self.act_save)
+        file_menu.addAction(self.act_save_as)
+        file_menu.addSeparator()
         file_menu.addAction(self.act_open)
         self.recent_menu = file_menu.addMenu("Open &Recent")
         file_menu.addAction(self.act_reload)
+        file_menu.addSeparator()
         file_menu.addAction(self.act_export)
         file_menu.addSeparator()
         quit_act = QAction("Quit", self, shortcut=QKeySequence.StandardKey.Quit)
@@ -239,6 +319,9 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.act_click_format)
         view_menu.addAction(self.act_format)
         chart_menu = self.menuBar().addMenu("&Chart")
+        chart_menu.addAction(self.act_new_graph)
+        chart_menu.addAction(self.act_dup_graph)
+        chart_menu.addSeparator()
         chart_menu.addAction(self.act_chart_type)
         chart_menu.addMenu(self.elements_menu).setText("Add Chart Element")
         chart_menu.addAction(self.act_format)
@@ -324,6 +407,9 @@ class MainWindow(QMainWindow):
             self.load_path(p)
 
     def load_path(self, path: str | Path) -> None:
+        if str(path).lower().endswith(EXTENSION):
+            self.open_project(path)
+            return
         try:
             ds = self.registry.load(path)
         except Exception as exc:  # noqa: BLE001 - show any parser error to the user
@@ -332,6 +418,8 @@ class MainWindow(QMainWindow):
         self.settings.setValue("last_dir", str(Path(path).resolve().parent))
         self.settings.setValue("recent_files", self.registry.recent_files)
         self._refresh_recent_menu()
+        self.data_tab.refresh(ds.key)
+        self._set_dirty()
         self._updating = True
         if self.dataset_combo.findText(ds.key) < 0:
             self.dataset_combo.addItem(ds.key)
@@ -351,6 +439,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Reload failed", str(exc))
             return
         self._dataset_changed(key, keep_selection=True)
+        self.data_tab.refresh(key)
         self.render_label.setText("Reloaded")
 
     def _populate_columns(self, key: str) -> None:
@@ -621,6 +710,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _push(self, entry: tuple) -> None:
+        self._set_dirty()
         self._undo.append(entry)
         del self._undo[:-200]  # keep the last 200 steps
         self._redo.clear()
@@ -714,8 +804,269 @@ class MainWindow(QMainWindow):
 
     def _update_undo_actions(self) -> None:
         if hasattr(self, "act_undo"):
-            self.act_undo.setEnabled(bool(self._undo))
-            self.act_redo.setEnabled(bool(self._redo))
+            on_graph = not hasattr(self, "sheets") or self.sheets.currentIndex() == self.GRAPH_SHEET
+            self.act_undo.setEnabled(on_graph and bool(self._undo))
+            self.act_redo.setEnabled(on_graph and bool(self._redo))
+
+    # ------------------------------------------------------------------
+    # Sheets (Data | Graph | Figure) and graph sub-tabs
+    # ------------------------------------------------------------------
+
+    def _sheet_changed(self, index: int) -> None:
+        on_graph = index == self.GRAPH_SHEET
+        prev, self._last_sheet = self._last_sheet, index
+        # The Format pane and chart commands only apply to the Graph sheet.
+        if prev == self.GRAPH_SHEET and not on_graph:
+            self.annotator.commit_text()
+            self.tool_palette.set_active(None)
+            self._format_was_visible = not self.format_dock.isHidden()
+            self.format_dock.hide()
+        elif on_graph and prev != self.GRAPH_SHEET and self._format_was_visible:
+            self.format_dock.show()
+        for act in (self.act_chart_type, self.act_format, self.act_export, self.act_undo,
+                    self.act_redo, self.act_new_graph, self.act_dup_graph):
+            act.setEnabled(on_graph)
+        self.elements_button.setEnabled(on_graph)
+        if on_graph:
+            self._update_undo_actions()
+        if index == self.DATA_SHEET:
+            self.data_tab.refresh(self.dataset_combo.currentText())
+
+    def _stash_graph(self) -> None:
+        """Copy the open graph's state back into its GraphDoc."""
+        self.annotator.commit_text()
+        if self._render_timer.isActive():
+            self._render_timer.stop()
+            self.render()
+        doc = self.graphs[self.active_graph]
+        doc.spec = self.current_spec().to_dict()
+        doc.undo, doc.redo = self._undo, self._redo
+
+    def _activate_graph(self, index: int) -> None:
+        """Make graph ``index`` the one being edited and draw it."""
+        doc = self.graphs[index]
+        self.active_graph = index
+        self.spec = ChartSpec.from_dict(doc.spec)
+        self._undo, self._redo = doc.undo, doc.redo
+        self._committed = None  # the next render sets the baseline without an undo step
+        self._last_paths = set()
+        self._pane_context = None
+        self.tool_palette.set_active(None)
+        if self.spec.dataset_key in self.registry:
+            self._sync_widgets_from_spec()
+        self._update_undo_actions()
+        self._update_chart_label()
+        self.render()
+
+    def _switch_graph(self, index: int) -> None:
+        if index < 0 or index == self.active_graph or self._updating_tabs():
+            return
+        self._stash_graph()
+        self._activate_graph(index)
+
+    def _updating_tabs(self) -> bool:
+        return getattr(self, "_tabs_busy", False)
+
+    def _graph_moved(self, frm: int, to: int) -> None:
+        self.graphs.insert(to, self.graphs.pop(frm))
+        self.active_graph = self.graph_bar.currentIndex()
+        self._set_dirty()
+
+    def _next_graph_name(self) -> str:
+        used = {g.name for g in self.graphs}
+        n = len(self.graphs) + 1
+        while f"Graph {n}" in used:
+            n += 1
+        return f"Graph {n}"
+
+    def _add_graph_doc(self, doc: GraphDoc) -> None:
+        self._stash_graph()
+        self.graphs.append(doc)
+        self._tabs_busy = True
+        try:
+            self.graph_bar.addTab(doc.name)
+            self.graph_bar.setCurrentIndex(len(self.graphs) - 1)
+        finally:
+            self._tabs_busy = False
+        self.graph_bar.setTabsClosable(len(self.graphs) > 1)
+        self._set_dirty()
+
+    def new_graph(self) -> None:
+        """Add a graph of the current dataset with the default mapping."""
+        self._add_graph_doc(GraphDoc(self._next_graph_name(), ChartSpec().to_dict()))
+        self.sheets.setCurrentIndex(self.GRAPH_SHEET)
+        self.active_graph = len(self.graphs) - 1
+        self.spec = ChartSpec()
+        self._undo, self._redo = self.graphs[-1].undo, self.graphs[-1].redo
+        self._committed = None
+        self._pane_context = None
+        self._update_undo_actions()
+        key = self.dataset_combo.currentText()
+        if key in self.registry:
+            self._dataset_changed(key)  # default X / series, like opening the CSV
+        else:
+            self.render()
+
+    def duplicate_graph(self, index: int) -> None:
+        self._stash_graph()
+        src = self.graphs[index]
+        name, n = f"{src.name} (copy)", 2
+        while name in {g.name for g in self.graphs}:
+            name, n = f"{src.name} (copy {n})", n + 1
+        self._add_graph_doc(GraphDoc(name, copy.deepcopy(src.spec)))
+        self._activate_graph(len(self.graphs) - 1)
+
+    def close_graph(self, index: int) -> None:
+        if len(self.graphs) <= 1:
+            return  # like Excel, there is always at least one graph
+        self._stash_graph()
+        self.graphs.pop(index)
+        self._tabs_busy = True
+        try:
+            self.graph_bar.removeTab(index)
+        finally:
+            self._tabs_busy = False
+        self.graph_bar.setTabsClosable(len(self.graphs) > 1)
+        self._set_dirty()
+        self._activate_graph(self.graph_bar.currentIndex())
+
+    def rename_graph(self, index: int, name: str | None = None) -> None:
+        if index < 0:
+            return
+        if name is None:
+            name, ok = QInputDialog.getText(self, "Rename graph", "Name:",
+                                            text=self.graphs[index].name)
+            if not ok:
+                return
+        name = name.strip()
+        if name:
+            self.graphs[index].name = name
+            self.graph_bar.setTabText(index, name)
+            self._set_dirty()
+
+    def _graph_menu(self, pos) -> None:
+        index = self.graph_bar.tabAt(pos)
+        if index < 0:
+            return
+        m = QMenu(self)
+        m.addAction("Rename…", lambda: self.rename_graph(index))
+        m.addAction("Duplicate", lambda: self.duplicate_graph(index))
+        close = m.addAction("Close", lambda: self.close_graph(index))
+        close.setEnabled(len(self.graphs) > 1)
+        m.addSeparator()
+        m.addAction("New Graph", self.new_graph)
+        m.exec(self.graph_bar.mapToGlobal(pos))
+
+    # ------------------------------------------------------------------
+    # Project files
+    # ------------------------------------------------------------------
+
+    def _set_dirty(self, dirty: bool = True) -> None:
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self._update_title()
+
+    def _update_title(self) -> None:
+        name = self.project_path.stem if self.project_path else "Untitled"
+        self.setWindowTitle(f"{'*' if self._dirty else ''}{name} - PubliGraph Suite")
+
+    def to_project(self) -> Project:
+        self._stash_graph()
+        datasets = [DatasetRecord(key, str(ds.path or ""), ds.df)
+                    for key, ds in self.registry.datasets.items()]
+        return Project(datasets, list(self.graphs), self.active_graph)
+
+    def save_project(self) -> bool:
+        if self.project_path is None:
+            return self.save_project_as()
+        return self._write_project(self.project_path)
+
+    def save_project_as(self) -> bool:
+        start = str(Path(self.settings.value("last_dir", str(Path.home())))
+                    / f"{self.project_path.stem if self.project_path else 'Untitled'}{EXTENSION}")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save project", start, f"PubliGraph project (*{EXTENSION})")
+        return bool(path) and self._write_project(Path(path))
+
+    def _write_project(self, path: Path) -> bool:
+        try:
+            self.project_path = save_project(path, self.to_project())
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not save project", f"{path}\n\n{exc}")
+            return False
+        self.settings.setValue("last_dir", str(self.project_path.resolve().parent))
+        self._dirty = False
+        self._update_title()
+        self.render_label.setText(f"Saved {self.project_path.name}")
+        return True
+
+    def _confirm_discard(self) -> bool:
+        """Ask to save unsaved work (only when the window is on screen)."""
+        if not self._dirty or not self.isVisible():
+            return True
+        answer = QMessageBox.question(
+            self, "Save changes?", "Save changes to this project first?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Save:
+            return self.save_project()
+        return answer == QMessageBox.StandardButton.Discard
+
+    def new_project(self) -> None:
+        if self._confirm_discard():
+            self._load_project(Project(graphs=[GraphDoc("Graph 1", ChartSpec().to_dict())]), None)
+
+    def open_project(self, path: str | Path | None = None) -> None:
+        if not path:
+            if not self._confirm_discard():
+                return
+            start = self.settings.value("last_dir", str(Path.home()))
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open project", start, f"PubliGraph project (*{EXTENSION});;All files (*)")
+            if not path:
+                return
+        try:
+            project = load_project(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not open project", f"{path}\n\n{exc}")
+            return
+        self.settings.setValue("last_dir", str(Path(path).resolve().parent))
+        self._load_project(project, Path(path))
+
+    def _load_project(self, project: Project, path: Path | None) -> None:
+        self.annotator.commit_text()
+        self._render_timer.stop()
+        self.registry.clear()
+        for d in project.datasets:
+            self.registry.add(d.key, d.df, d.source or None)
+        self.graphs = project.graphs or [GraphDoc("Graph 1", ChartSpec().to_dict())]
+        self._updating = True
+        self.dataset_combo.clear()
+        self.dataset_combo.addItems(self.registry.keys())
+        self._updating = False
+        self._tabs_busy = True
+        try:
+            while self.graph_bar.count():
+                self.graph_bar.removeTab(0)
+            for g in self.graphs:
+                self.graph_bar.addTab(g.name)
+            self.graph_bar.setCurrentIndex(project.active_graph)
+        finally:
+            self._tabs_busy = False
+        self.graph_bar.setTabsClosable(len(self.graphs) > 1)
+        self.data_tab.refresh()
+        if not len(self.registry):
+            self.data_label.setText("No dataset loaded")
+        self._activate_graph(project.active_graph)
+        self.project_path = path
+        self._dirty = False
+        self._update_title()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if self._confirm_discard():
+            event.accept()
+        else:
+            event.ignore()
 
     # ------------------------------------------------------------------
     # Rendering

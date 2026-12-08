@@ -279,3 +279,79 @@ def test_text_box_handles_resize_in_every_direction(window, qapp):
     w.annotator.commit_text()
     a = w.spec.annotations[-1]
     assert a.box_height and a.box_height > 0 and a.box_width > 0
+
+
+def test_graph_sub_tabs_keep_their_own_chart_and_undo(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter with Smooth Lines and Markers")
+    assert w.act_undo.isEnabled()
+
+    w.new_graph()
+    assert w.graph_bar.count() == 2 and w.active_graph == 1
+    assert w.spec.chart_family == "Line" and w.spec.y == ["S1", "S2", "S3"]
+    assert not w.act_undo.isEnabled()  # a new graph starts with its own history
+    w.set_chart_type("Bar/Column", "Clustered Column")
+    w.rename_graph(1, "Bars")
+    assert w.graph_bar.tabText(1) == "Bars"
+
+    w.graph_bar.setCurrentIndex(0)
+    assert w.active_graph == 0 and w.spec.chart_family == "X Y (Scatter)"
+    w.undo()
+    assert w.spec.chart_family == "Line"
+    w.graph_bar.setCurrentIndex(1)
+    assert w.spec.chart_family == "Bar/Column"
+    assert w.render_label.text().startswith("Rendered")
+
+    w.duplicate_graph(1)
+    assert [g.name for g in w.graphs] == ["Graph 1", "Bars", "Bars (copy)"]
+    assert w.active_graph == 2 and w.spec.chart_family == "Bar/Column"
+    w.close_graph(0)
+    assert [g.name for g in w.graphs] == ["Bars", "Bars (copy)"]
+    w.close_graph(0)
+    w.close_graph(0)  # the last graph cannot be closed
+    assert len(w.graphs) == 1
+
+
+def test_sheets_hide_format_pane_off_the_graph_tab(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.format_dock.show()
+    w.sheets.setCurrentIndex(w.DATA_SHEET)
+    assert w.format_dock.isHidden() and not w.act_chart_type.isEnabled()
+    assert w.data_tab.model.rowCount() == len(w.registry.get("replicate_timecourse"))
+    assert w.data_tab.model.headerData(1, __import__("PyQt6.QtCore").QtCore.Qt.Orientation.Horizontal) \
+        == "B\nS1"
+    w.sheets.setCurrentIndex(w.FIGURE_SHEET)
+    w.sheets.setCurrentIndex(w.GRAPH_SHEET)
+    assert not w.format_dock.isHidden() and w.act_chart_type.isEnabled()
+
+
+def test_project_save_and_open_round_trip(window, tmp_path, qapp):
+    from graphsuite.main_window import MainWindow
+
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter with Smooth Lines and Markers")
+    w.spec.style.title = "Growth"
+    w.render()
+    w.new_graph()
+    w.set_chart_type("Bar/Column", "Clustered Column")
+    assert w._dirty and w.windowTitle().startswith("*")
+    assert w._write_project(tmp_path / "study")
+    assert w.project_path == tmp_path / "study.pgs" and not w._dirty
+
+    w2 = MainWindow()
+    try:
+        w2.open_project(tmp_path / "study.pgs")
+        assert [g.name for g in w2.graphs] == ["Graph 1", "Graph 2"]
+        assert w2.active_graph == 1 and w2.spec.chart_family == "Bar/Column"
+        assert w2.registry.get("replicate_timecourse").shape == w.registry.get("replicate_timecourse").shape
+        assert w2.render_label.text().startswith("Rendered")
+        w2.graph_bar.setCurrentIndex(0)
+        assert w2.spec.style.title == "Growth" and w2.spec.series["S2"].error_column == "S2 stdev"
+        assert not w2._dirty and w2.windowTitle() == "study - PubliGraph Suite"
+        w2.new_project()
+        assert len(w2.registry) == 0 and len(w2.graphs) == 1
+    finally:
+        w2.close()

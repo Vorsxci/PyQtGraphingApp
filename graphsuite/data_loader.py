@@ -89,7 +89,7 @@ def summarize(df: pd.DataFrame) -> str:
 @dataclass
 class Dataset:
     key: str
-    path: Path
+    path: Path | None  # None for data that only lives in a project file
     df: pd.DataFrame
 
 
@@ -126,8 +126,19 @@ class DatasetRegistry:
 
     def reload(self, key: str) -> Dataset:
         ds = self.datasets[key]
+        if ds.path is None or not ds.path.exists():
+            raise FileNotFoundError(f"The original file for {key!r} is not available.")
         ds.df = load_csv(ds.path)
         return ds
+
+    def add(self, key: str, df: pd.DataFrame, path: str | Path | None = None) -> Dataset:
+        """Register an in-memory table (e.g. from a project file) under ``key``."""
+        ds = Dataset(key=key, path=Path(path) if path else None, df=df)
+        self.datasets[key] = ds
+        return ds
+
+    def clear(self) -> None:
+        self.datasets.clear()
 
     def remove(self, key: str) -> None:
         self.datasets.pop(key, None)
