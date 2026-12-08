@@ -144,6 +144,13 @@ class StyleOptions:
     marker_size: float = 5.0  # default for series without their own size
     bar_width: float = 0.8  # fraction of the category slot
     palette: str = "okabe-ito"
+    xlabel_size: float | None = None  # axis title font sizes; None -> rc default
+    ylabel_size: float | None = None
+    # Positions set by dragging on the chart (figure fractions, 0..1); None = automatic.
+    title_xy: list[float] | None = None  # centre of the chart title
+    xlabel_xy: list[float] | None = None  # centre of the horizontal axis title
+    ylabel_xy: list[float] | None = None  # centre of the vertical axis title
+    plot_rect: list[float] | None = None  # plot area [left, bottom, width, height]
     background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
     plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)
     figure_width_in: float = 6.4
@@ -175,6 +182,7 @@ class ChartElements:
     gridlines_minor_y: bool = False
     legend: str = "best"  # one of LEGEND_POSITIONS
     legend_font_size: float | None = None
+    legend_xy: list[float] | None = None  # dragged legend: its top-left corner (figure fraction)
     trendline: str = "none"  # default for series without their own trendline
 
 
@@ -224,6 +232,7 @@ class SeriesStyle:
 
 
 ANNOTATION_KINDS: tuple[str, ...] = ("point", "text", "stroke")
+CONNECTORS: dict[str, str] = {"none": "None", "line": "Line", "arrow": "Arrow", "triangle": "Triangle (callout)"}
 
 
 @dataclass
@@ -247,6 +256,9 @@ class Annotation:
     box: bool = False  # draw a box behind text
     box_width: float | None = None  # text box width in points (wraps text); None = no wrap
     box_height: float | None = None  # text box height in points; None = fit the text
+    dx: float | None = None  # point label: box top-left, in points from the point; None = default
+    dy: float | None = None
+    connector: str = "line"  # point label -> point: "none" | "line" | "arrow" | "triangle"
     width: float = 2.0  # pen width (pt)
     alpha: float = 1.0  # < 1 for the highlighter
 
