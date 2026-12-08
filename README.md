@@ -55,6 +55,22 @@ workflow); the zipped `dist\PubliGraphSuite` folder can be downloaded from the r
 
 The icon lives in `graphsuite/resources/`; `python packaging/make_icon.py` regenerates it.
 
+### Settings
+
+The **Settings** menu (next to Chart) has:
+
+- **Display Language**: English, 日本語 (Japanese), 中文 (Chinese, Simplified). Menus, buttons, labels and tabs switch immediately; drop-down choices and long tooltips are still English.
+- **Dark Mode** switch. The first start follows Windows' own light/dark setting. Graphs keep their own colours, so what you see is what exports.
+- **AutoRecover**: every 2 minutes unsaved work is backed up; after a crash the app offers it back on the next start.
+- **Click Chart to Format**, **Open Settings Folder**, **Reset All Settings…**
+- An info block: version, creator, operating system, Python and library versions, and **Copy System Info** for bug reports.
+
+![Settings menu](docs/screenshot-settings.png)
+
+**Version numbers** follow `MAJOR.MINOR.PATCH`: PATCH goes up for a release that only fixes bugs, MINOR for one that adds features, MAJOR for changes that break old project files or workflows. While the first number is 0 the app is still settling; 1.0.0 is the first version meant for wider use. The version lives in `graphsuite/__init__.py` and `pyproject.toml` (a test keeps them equal).
+
+Toolbar icons are [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT licence, `graphsuite/resources/icons/LICENSE-fluentui.txt`).
+
 ### Using the app
 
 The chart tools follow Excel's layout:
@@ -72,7 +88,7 @@ The chart tools follow Excel's layout:
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
 | Instrument exports (plate readers, spectrophotometers…) | Files with instrument info, dates or notes around the table open an import window: the table is found automatically and highlighted, extra info is skipped. Pick another table if the file holds several, or click a line to make it the header. Kinetic times like `0:10:00` become minutes, `OVRFLW` becomes a gap. **File › Import CSV with Options…** shows the window for any file. Reload reads the same table again |
 | Reload the current file after editing it in Excel | **Reload** or `F5` |
-| Map data | Left panel: X values, one or more series (Ctrl/Shift-click), optional *Group by* column for long-format data, optional *Aggregate per X* (mean, median, sum, min, max, count, std) |
+| Map data | Left panel: X values, one or more series (Ctrl/Shift-click), optional *Group by* column for long-format data. **Chart › Combine Repeated X Values** plots one point per X (mean, median, sum, min, max, count, std) and **Chart › Sort by X** sorts the rows |
 | Choose the chart | **Change Chart Type…** (`Ctrl+T`): families on the left, variants across the top, each previewed with your own data |
 | Add or remove chart elements | **Add Chart Element ▾**: Axes, Axis Titles, Chart Title, Data Labels, Error Bars, Gridlines, Legend, Trendline |
 | Format anything | Click any part of the chart (a series, its error bars or trendline, the title, an axis, the legend, the plot or chart area). The **Format** pane on the right (`Ctrl+1`) shows its options in collapsible sections, e.g. for a series: Line (colour, transparency, width, dash, cap, join, smoothed line), Marker, Fill, Error Bars, Trendline |
@@ -80,7 +96,7 @@ The chart tools follow Excel's layout:
 | Export | **Export…** or `Ctrl+E`: a popup asks for the file type (PNG, JPG, SVG or PDF) and the resolution (DPI) / JPG quality, then where to save. The export size is set under *Format Chart Area › Size* |
 | Copy a graph | `Ctrl+C` on the Graph sheet (or *Edit › Copy Graph as Picture*) puts the graph on the clipboard as a PNG, ready to paste into PowerPoint, Word or an email |
 
-| Read and mark up the chart | **Tools** row under *Summarize*: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click and type straight into a floating text box; drag its border to move it and any of its eight handles to resize it (corners resize both ways); Esc or a click elsewhere finishes; click the text again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Clear* removes them all; `Esc` puts the tool down. Everything added is saved in the chart and exported |
+| Read and mark up the chart | Drawing tools in the row above the chart, next to zoom/pan: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click and type straight into a floating text box; drag its border to move it and any of its eight handles to resize it (corners resize both ways); Esc or a click elsewhere finishes; click the text again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Clear* removes them all; `Esc` puts the tool down. Everything added is saved in the chart and exported |
 | Undo anything | **Undo** `Ctrl+Z` / **Redo** `Ctrl+Y` (toolbar and *Edit* menu) cover chart type, data choices, Format pane edits, chart elements, annotations and zoom/pan |
 | Click-to-format on/off | *View › Click Chart to Format*. When off, clicks on the chart do nothing (no accidental Format pane changes). It is paused automatically while a tool is in use |
 | Transparent backgrounds | *Format Chart Area / Plot Area › Fill › No Fill*: shown as a checkerboard on screen, exported as a transparent PNG/SVG/PDF background |
@@ -113,7 +129,7 @@ Sample files in `examples/`:
 
 - `replicate_timecourse.csv`: replicates `S1`–`S3` over time with a stdev column each (try *X Y (Scatter) › Scatter with Smooth Lines and Markers* plus custom error bars).
 - `monthly_sales.csv`: wide format, one column per series.
-- `long_format_experiment.csv`: long format; group by `condition`, aggregate with mean.
+- `long_format_experiment.csv`: long format; group by `condition`, Chart › Combine Repeated X Values › Mean.
 
 ![Change Chart Type dialog](docs/screenshot-chart-type.png)
 
@@ -165,6 +181,9 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/format_pane.py` | The Format pane | yes |
 | `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
 | `graphsuite/widgets.py` | Collapsible sections, colour picker | yes |
+| `graphsuite/settings_menu.py` | Settings menu: language, dark mode switch, AutoRecover, About/system info | yes |
+| `graphsuite/i18n.py` | English/Japanese/Chinese UI text, applied to widgets as they appear (data is never translated) | yes |
+| `graphsuite/theme.py`, `graphsuite/icons.py` | Light/dark palettes; Fluent UI icons recoloured for the theme | yes |
 | `graphsuite/tools.py` | Tools row (crosshair, text, pen) and their mouse handling | yes |
 | `graphsuite/textbox.py` | Floating, movable, resizable text box editor | yes |
 | `graphsuite/app.py` | Entry point, app icon, error dialog | yes |

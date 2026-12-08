@@ -422,3 +422,70 @@ def test_instrument_csv_asks_which_table(window, tmp_path):
     n = len(w.registry)
     w.load_path(EXAMPLES / "plate_reader_export.csv", ask=True)
     assert len(w.registry) == n
+
+
+def test_settings_menu_language_theme_and_about(window):
+    from graphsuite import __version__, i18n, theme
+
+    w = window
+    titles = [a.text() for a in w.menuBar().actions()]
+    assert titles[-1] == "&Settings" and titles[-2] == "&Chart"
+    assert __version__ in w.about_panel.rows["Version"].text()
+    assert "Python" in w.about_panel.rows and w.about_panel.rows["Python"].text()
+
+    w.show()
+    try:
+        w.set_language("ja")
+        i18n._translator.translate_tree(w)
+        titles = [a.text() for a in w.menuBar().actions()]
+        assert titles[0] == "ファイル(&F)" and titles[-1] == "設定(&S)"
+        assert w.sheets.tabText(0) == "データ"
+        assert w.act_open.text() == "CSV を開く…"
+        w.set_language("zh")
+        assert w.act_open.text() == "打开 CSV…"
+        w.set_language("en")
+        assert w.act_open.text() == "Open CSV…" and w.sheets.tabText(1) == "Graph"
+        assert w.graph_bar.tabText(0) == "Graph 1"  # graph names are never translated
+
+        w.set_theme(theme.DARK)
+        assert theme.is_dark() and w.dark_switch.isChecked()
+        w.set_theme(theme.LIGHT)
+        assert not theme.is_dark() and not w.dark_switch.isChecked()
+    finally:
+        w.hide()
+
+
+def test_summarize_moved_to_chart_menu(window):
+    w = window
+    w.load_path(EXAMPLES / "long_format_experiment.csv")
+    w._populate_agg_menu()
+    mean = next(a for a in w.agg_menu.actions() if a.text() == "Mean")
+    mean.trigger()
+    assert w.current_spec().transforms["aggregate"] == "mean"
+    w.act_sort_x.setChecked(True)
+    assert w.current_spec().transforms["sort_x"] is True
+    assert not w.agg_combo.isVisible()
+    # the drawing tools sit in the row above the chart
+    assert w.tool_palette.parent() is not None and set(w.tool_palette.buttons) == {"crosshair", "text", "pen"}
+
+
+def test_autorecover_backup_and_restore(window, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    from graphsuite.main_window import MainWindow
+
+    rec = tmp_path / "AutoRecover" / "recovered.pgs"
+    monkeypatch.setattr(MainWindow, "recovery_path", staticmethod(lambda: rec))
+    w = window
+    w.load_path(EXAMPLES / "monthly_sales.csv")
+    assert w._dirty
+    w._autorecover()
+    assert rec.exists()
+
+    w2 = MainWindow()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Open)
+    assert w2.offer_recovery()
+    assert "monthly_sales" in w2.registry and w2._dirty
+    w2._write_project(tmp_path / "saved.pgs")
+    assert not rec.exists()  # saving removes the backup
+    w2.close()

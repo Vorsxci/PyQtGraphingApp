@@ -24,15 +24,17 @@ from pathlib import Path
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PyQt6.QtCore import QSettings, Qt, QTimer
+from PyQt6.QtCore import QSettings, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -53,9 +55,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import plotter
-from .chart_spec import AGGREGATIONS, DATA_LABEL_POSITIONS, ERROR_BAR_KINDS, ChartSpec, rename_column_in_spec
+from . import i18n, plotter, theme
+from .chart_spec import (
+    AGGREGATIONS,
+    DATA_LABEL_POSITIONS,
+    ERROR_BAR_KINDS,
+    ChartSpec,
+    rename_column_in_spec,
+)
 from .chart_type_dialog import ChangeChartTypeDialog
+from .data_functions import ColumnFunction
 from .data_loader import (
     DatasetRegistry,
     detect_region,
@@ -65,14 +74,21 @@ from .data_loader import (
     numeric_columns,
     summarize,
 )
-from .data_functions import ColumnFunction
 from .data_view import DataTab
 from .export_dialog import ask_export
 from .figure_canvas import FigureTab
-from .import_dialog import ask_import
-from .table_finder import TableRegion
 from .format_pane import FormatPane
-from .project import EXTENSION, DatasetRecord, GraphDoc, Project, load_project, save_project
+from .icons import set_icon
+from .import_dialog import ask_import
+from .project import (
+    EXTENSION,
+    DatasetRecord,
+    GraphDoc,
+    Project,
+    load_project,
+    save_project,
+)
+from .table_finder import TableRegion
 from .tools import AnnotationController, ToolPalette
 
 NONE = "(none)"
@@ -110,6 +126,10 @@ class MainWindow(QMainWindow):
         self.registry = registry or DatasetRegistry()
         self.import_chooser = ask_import  # (path, parent) -> TableRegion | None; tests swap it
         self.settings = QSettings("GraphSuite", "GraphSuite")  # old key kept so saved settings survive the rename
+        app = QApplication.instance()
+        i18n.install(app, str(self.settings.value("language", i18n.DEFAULT)))
+        saved_theme = self.settings.value("theme", "")
+        theme.apply_theme(app, saved_theme or (theme.DARK if theme.system_prefers_dark() else theme.LIGHT))
         self.spec = ChartSpec()
         self.last_data = None  # PlotData of the last successful render
         self._updating = False  # suppress renders while repopulating widgets
@@ -130,6 +150,9 @@ class MainWindow(QMainWindow):
 
         self._render_timer = QTimer(self, singleShot=True, interval=150)
         self._render_timer.timeout.connect(self.render)
+        self._recover_timer = QTimer(self, interval=self.AUTORECOVER_MS)
+        self._recover_timer.timeout.connect(self._autorecover)
+        self._recover_timer.start()
 
         self._build_canvas()
         self._build_inspector()
@@ -205,6 +228,7 @@ class MainWindow(QMainWindow):
 
         # Graph sub-tabs: one per graph, with a "+" button to add another.
         self.graph_bar = QTabBar()
+        self.graph_bar.setProperty("_i18n_skip", True)  # graph names are the user's
         self.graph_bar.setDocumentMode(True)
         self.graph_bar.setMovable(True)
         self.graph_bar.setExpanding(False)
@@ -233,7 +257,18 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(self.stage)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(tabs_row)
-        lay.addWidget(self.nav_toolbar)
+        # matplotlib's zoom/pan bar and the drawing tools share one row
+        self.tool_palette = ToolPalette()
+        tools_row = QWidget()
+        trow = QHBoxLayout(tools_row)
+        trow.setContentsMargins(0, 0, 6, 0)
+        trow.addWidget(self.nav_toolbar)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setFrameShadow(QFrame.Shadow.Sunken)
+        trow.addWidget(sep)
+        trow.addWidget(self.tool_palette, 1)
+        lay.addWidget(tools_row)
         lay.addWidget(self.canvas, 1)
 
     def _build_format_pane(self) -> None:
@@ -251,7 +286,8 @@ class MainWindow(QMainWindow):
         bar = QToolBar("Main")
         bar.setObjectName("MainToolbar")
         bar.setMovable(False)
-        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.setIconSize(QSize(20, 20))
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
 
         self.act_open = QAction("Open CSV…", self, shortcut=QKeySequence.StandardKey.Open)
@@ -270,12 +306,18 @@ class MainWindow(QMainWindow):
         self.act_export = QAction("Export…", self, shortcut=QKeySequence("Ctrl+E"))
         self.act_export.triggered.connect(self.export_figure)
 
+        for act, name in ((self.act_open, "folder_open"), (self.act_reload, "arrow_clockwise"),
+                          (self.act_chart_type, "chart_multiple"), (self.act_format, "paint_brush"),
+                          (self.act_export, "arrow_export_up"), (self.act_import, "table_add")):
+            set_icon(act, name)
         bar.addAction(self.act_open)
         bar.addAction(self.act_reload)
         bar.addSeparator()
         bar.addAction(self.act_chart_type)
         self.elements_button = QToolButton()
         self.elements_button.setText("Add Chart Element")
+        set_icon(self.elements_button, "data_bar_vertical_add")
+        self.elements_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.elements_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.elements_menu = QMenu(self)
         self.elements_menu.aboutToShow.connect(self._populate_elements_menu)
@@ -294,6 +336,8 @@ class MainWindow(QMainWindow):
         self.act_redo = QAction("Redo", self)
         self.act_redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
         self.act_redo.triggered.connect(self.redo)
+        set_icon(self.act_undo, "arrow_undo")
+        set_icon(self.act_redo, "arrow_redo")
         bar.insertAction(self.act_chart_type, self.act_undo)
         bar.insertAction(self.act_chart_type, self.act_redo)
         bar.insertSeparator(self.act_chart_type)
@@ -323,6 +367,9 @@ class MainWindow(QMainWindow):
         self.act_new_graph.triggered.connect(self.new_graph)
         self.act_dup_graph = QAction("Duplicate Graph", self)
         self.act_dup_graph.triggered.connect(lambda: self.duplicate_graph(self.active_graph))
+        for act, name in ((self.act_new_project, "document_add"), (self.act_open_project, "folder"),
+                          (self.act_save, "save"), (self.act_new_graph, "add")):
+            set_icon(act, name)
 
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.act_new_project)
@@ -353,6 +400,21 @@ class MainWindow(QMainWindow):
         chart_menu.addAction(self.act_chart_type)
         chart_menu.addMenu(self.elements_menu).setText("Add Chart Element")
         chart_menu.addAction(self.act_format)
+        chart_menu.addSeparator()
+        # formerly the "Summarize" panel
+        self.agg_menu = chart_menu.addMenu("Combine Repeated X Values")
+        self.agg_menu.setToolTip("When an X value appears on several rows, plot one point: their mean, "
+                                 "median, sum…")
+        self.agg_menu.aboutToShow.connect(self._populate_agg_menu)
+        self.act_sort_x = QAction("Sort by X", self, checkable=True)
+        self.act_sort_x.toggled.connect(
+            lambda on: self.sort_check.isChecked() != on and self.sort_check.setChecked(on))
+        self.sort_check.toggled.connect(
+            lambda on: self.act_sort_x.isChecked() != on and self.act_sort_x.setChecked(on))
+        chart_menu.addAction(self.act_sort_x)
+        from .settings_menu import build_settings_menu
+        self.settings_menu = build_settings_menu(self)
+        self.menuBar().addMenu(self.settings_menu)
         self._load_recent_from_settings()
         self._update_chart_label()
 
@@ -377,26 +439,20 @@ class MainWindow(QMainWindow):
         form.addRow("Series (Y)", self.y_list)
         form.addRow("Group by", self.group_combo)
         hint = QLabel("Ctrl/Shift-click to pick several series.")
-        hint.setStyleSheet("color: #777;")
+        hint.setWordWrap(True)
+        hint.setEnabled(False)  # greyed in light and dark mode
         form.addRow(hint)
         col.addWidget(box)
 
-        box = QGroupBox("Summarize")
-        form = QFormLayout(box)
-        self.agg_combo = QComboBox()
+        # "Aggregate per X" and "Sort by X" live in the Chart menu now; these
+        # widgets keep their state (they are never shown).
+        self.agg_combo = QComboBox(panel)
         self.agg_combo.addItems(AGGREGATIONS)
         self.agg_combo.currentTextChanged.connect(self._mapping_changed)
-        self.sort_check = QCheckBox("Sort by X")
+        self.agg_combo.hide()
+        self.sort_check = QCheckBox("Sort by X", panel)
         self.sort_check.toggled.connect(self._mapping_changed)
-        form.addRow("Aggregate per X", self.agg_combo)
-        form.addRow(self.sort_check)
-        col.addWidget(box)
-
-        box = QGroupBox("Tools")
-        box_lay = QVBoxLayout(box)
-        self.tool_palette = ToolPalette()
-        box_lay.addWidget(self.tool_palette)
-        col.addWidget(box)
+        self.sort_check.hide()
 
         self.live_check = QCheckBox("Live update")
         self.live_check.setChecked(True)
@@ -410,6 +466,84 @@ class MainWindow(QMainWindow):
         self.inspector_scroll.setWidgetResizable(True)
         self.inspector_scroll.setWidget(panel)
         self.inspector_scroll.setMinimumWidth(230)
+
+    def _populate_agg_menu(self) -> None:
+        self.agg_menu.clear()
+        current = self.agg_combo.currentText()
+        labels = {"none": "Off (plot every row)", "mean": "Mean", "median": "Median", "sum": "Sum",
+                  "min": "Min", "max": "Max", "count": "Count", "std": "Standard deviation"}
+        for agg in AGGREGATIONS:
+            act = self.agg_menu.addAction(labels.get(agg, agg))
+            act.setCheckable(True)
+            act.setChecked(agg == current)
+            act.triggered.connect(lambda _on, a=agg: self.agg_combo.setCurrentText(a))
+            if agg == "none":
+                self.agg_menu.addSeparator()
+
+    # -- settings ---------------------------------------------------------
+
+    def set_language(self, lang: str) -> None:
+        self.settings.setValue("language", lang)
+        i18n.set_language(lang)
+        for code, act in getattr(self, "language_actions", {}).items():
+            act.setChecked(code == i18n.current_language())
+        self.format_pane.title.setText(self.format_pane.title.text())  # retranslated on next show
+
+    def set_theme(self, mode: str) -> None:
+        mode = theme.apply_theme(QApplication.instance(), mode)
+        self.settings.setValue("theme", mode)
+        if hasattr(self, "dark_switch") and self.dark_switch.isChecked() != (mode == theme.DARK):
+            self.dark_switch.blockSignals(True)
+            self.dark_switch.setChecked(mode == theme.DARK)
+            self.dark_switch.blockSignals(False)
+        self.data_tab.model.refresh_values()  # formula-cell tint follows the theme
+
+    # -- AutoRecover --------------------------------------------------------
+
+    AUTORECOVER_MS = 120_000
+
+    @staticmethod
+    def recovery_path() -> Path:
+        from PyQt6.QtCore import QStandardPaths
+        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+        return Path(base or Path.home() / ".publigraph") / "AutoRecover" / f"recovered{EXTENSION}"
+
+    def _autorecover(self) -> None:
+        if not (self._dirty and self.act_autorecover.isChecked() and len(self.registry)):
+            return
+        path = self.recovery_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            save_project(path, self.to_project())
+            self.settings.setValue("autorecover_from", str(self.project_path or ""))
+        except Exception:  # noqa: BLE001 - a failed backup must never interrupt work
+            pass
+
+    def _clear_recovery(self) -> None:
+        try:
+            self.recovery_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def offer_recovery(self) -> bool:
+        """At start-up: if the last session ended without saving, offer its backup."""
+        path = self.recovery_path()
+        if not path.exists():
+            return False
+        answer = QMessageBox.question(
+            self, "Recover unsaved work?",
+            "PubliGraph Suite closed before your last changes were saved. "
+            "Open the automatic backup?",
+            QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Discard)
+        if answer != QMessageBox.StandardButton.Open:
+            self._clear_recovery()
+            return False
+        self.open_project(path)
+        original = self.settings.value("autorecover_from", "")
+        self.project_path = Path(original) if original else None
+        self._set_dirty(True)
+        self._update_title()
+        return True
 
     def _build_status_bar(self) -> None:
         sb = self.statusBar()
@@ -1117,6 +1251,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Could not save project", f"{path}\n\n{exc}")
             return False
         self.settings.setValue("last_dir", str(self.project_path.resolve().parent))
+        self._clear_recovery()
         self._dirty = False
         self._update_title()
         self.render_label.setText(f"Saved {self.project_path.name}")
@@ -1190,6 +1325,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if self._confirm_discard():
+            self._clear_recovery()
             event.accept()
         else:
             event.ignore()

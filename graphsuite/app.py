@@ -72,6 +72,16 @@ def self_test(csv_path: str, out_dir: str) -> int:
         for ext in ("png", "jpg", "svg"):
             w.figure_tab.export(out / f"figure.{ext}", dpi=100)
             log.append(f"figure.{ext} ok")
+        from . import __version__, icons, theme
+        missing = [n for n in icons.available() if icons.icon(n).isNull()]
+        if not icons.available() or missing:
+            raise RuntimeError(f"icons not bundled or unreadable: {missing or 'none found'}")
+        log.append(f"{len(icons.available())} icons ok")
+        w.set_theme(theme.DARK)
+        w.set_theme(theme.LIGHT)
+        w.set_language("ja")
+        w.set_language("en")
+        log.append(f"theme + language ok, version {__version__}")
         w.close()
         app.processEvents()
     except Exception:  # noqa: BLE001 - report anything
@@ -108,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     for path in argv[1:]:  # allow `graphsuite data.csv` (or dropping a CSV on the .exe) to open files
         window.load_path(path)
     window.show()
+    from PyQt6.QtCore import QTimer
+    QTimer.singleShot(300, window.offer_recovery)  # unsaved work from a crash
     return app.exec()
 
 

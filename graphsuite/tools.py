@@ -18,21 +18,22 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QDoubleSpinBox,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QToolButton,
-    QVBoxLayout,
     QWidget,
 )
 
 from . import plotter
 from .chart_spec import Annotation
+from .icons import set_icon
 from .textbox import TextBoxEditor
 from .widgets import ColorButton
 
 if TYPE_CHECKING:  # pragma: no cover
     from .main_window import MainWindow
+
+TOOL_ICONS = {"crosshair": "target", "text": "text_add_t", "pen": "pen"}
 
 TOOLS = {
     "crosshair": "Point readout: hover to read values, click a point or curve to pin its x and y "
@@ -91,25 +92,28 @@ class ToolPalette(QWidget):
         self.buttons: dict[str, QToolButton] = {}
         self.group = QButtonGroup(self)
         self.group.setExclusive(False)  # we enforce "at most one" ourselves
-        row = QHBoxLayout()
-        row.setSpacing(4)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
         for kind, tip in TOOLS.items():
             b = QToolButton(checkable=True)
-            b.setIcon(tool_icon(kind))
-            b.setIconSize(QSize(28, 28))
-            b.setFixedSize(38, 38)
+            set_icon(b, TOOL_ICONS[kind])
+            b.setIconSize(QSize(20, 20))
+            b.setAutoRaise(True)
             b.setToolTip(tip)
             b.toggled.connect(lambda on, k=kind: self._toggled(k, on))
             self.group.addButton(b)
             self.buttons[kind] = b
             row.addWidget(b)
-        row.addStretch(1)
         clear = QToolButton(text="Clear")
+        set_icon(clear, "eraser")
+        clear.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        clear.setAutoRaise(True)
         clear.setToolTip("Remove everything added with the tools")
         clear.clicked.connect(self.clearRequested.emit)
         row.addWidget(clear)
 
-        # Pen options
+        # Pen options (shown while the pen is active)
         self.pen_color = ColorButton("#D55E00", allow_auto=False)
         self.pen_width = QDoubleSpinBox()
         self.pen_width.setRange(0.5, 30)
@@ -117,24 +121,19 @@ class ToolPalette(QWidget):
         self.pen_width.setSuffix(" pt")
         self.highlighter = QCheckBox("Highlighter")
         self.highlighter.toggled.connect(self._highlighter_toggled)
-        pen_opts = QGridLayout()
-        pen_opts.addWidget(QLabel("Pen"), 0, 0)
-        pen_opts.addWidget(self.pen_color, 0, 1)
-        pen_opts.addWidget(self.pen_width, 0, 2)
-        pen_opts.addWidget(self.highlighter, 1, 1, 1, 2)
+        pen_opts = QHBoxLayout()
+        pen_opts.setContentsMargins(6, 0, 0, 0)
+        pen_opts.addWidget(self.pen_color)
+        pen_opts.addWidget(self.pen_width)
+        pen_opts.addWidget(self.highlighter)
         self.pen_box = QWidget()
         self.pen_box.setLayout(pen_opts)
         self.pen_box.setVisible(False)
+        row.addWidget(self.pen_box)
 
         self.hint = QLabel("")
-        self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color: #777;")
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addLayout(row)
-        lay.addWidget(self.pen_box)
-        lay.addWidget(self.hint)
+        self.hint.setEnabled(False)  # greyed, in light and dark mode
+        row.addWidget(self.hint, 1)
 
     def active(self) -> str | None:
         for kind, b in self.buttons.items():

@@ -1,0 +1,403 @@
+"""Display language: English (built in), Japanese and Chinese (Simplified).
+
+The UI is written in English. Instead of wrapping every string in the code,
+:class:`Translator` watches widgets as they appear and swaps known English
+texts (menus, buttons, labels, tabs, group titles, window titles) for the
+chosen language. It remembers each widget's English text, so the language can
+be switched while the app is running, and back.
+
+Only exact matches from :data:`TABLE` are translated, so data (column names,
+graph names, numbers) is never touched. Drop-down choices and long tooltips
+stay in English for now.
+"""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import QEvent, QObject
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
+    QDockWidget,
+    QGroupBox,
+    QLabel,
+    QMenu,
+    QMenuBar,
+    QTabBar,
+    QToolBar,
+    QWidget,
+)
+
+LANGUAGES = {"en": "English", "ja": "日本語 (Japanese)", "zh": "中文 (简体, Chinese)"}
+DEFAULT = "en"
+
+# (English, Japanese, Chinese Simplified). Wording follows Office/Excel where it exists.
+_ROWS: list[tuple[str, str, str]] = [
+    # menus
+    ("&File", "ファイル(&F)", "文件(&F)"),
+    ("&Edit", "編集(&E)", "编辑(&E)"),
+    ("&View", "表示(&V)", "视图(&V)"),
+    ("&Chart", "グラフ(&C)", "图表(&C)"),
+    ("&Settings", "設定(&S)", "设置(&S)"),
+    ("Open &Recent", "最近使ったファイル(&R)", "最近打开(&R)"),
+    ("New Project", "新しいプロジェクト", "新建项目"),
+    ("Open Project…", "プロジェクトを開く…", "打开项目…"),
+    ("Save Project", "プロジェクトを保存", "保存项目"),
+    ("Save Project As…", "名前を付けてプロジェクトを保存…", "项目另存为…"),
+    ("Open CSV…", "CSV を開く…", "打开 CSV…"),
+    ("Import CSV with Options…", "オプションを指定して CSV をインポート…", "按选项导入 CSV…"),
+    ("Reload", "再読み込み", "重新加载"),
+    ("Export…", "エクスポート…", "导出…"),
+    ("Quit", "終了", "退出"),
+    ("Undo", "元に戻す", "撤销"),
+    ("Redo", "やり直し", "重做"),
+    ("Copy Graph as Picture", "グラフを図としてコピー", "将图表复制为图片"),
+    ("Click Chart to Format", "クリックで書式設定", "单击图表设置格式"),
+    ("Format Pane", "書式設定ウィンドウ", "格式窗格"),
+    ("New Graph", "新しいグラフ", "新建图表"),
+    ("Duplicate Graph", "グラフを複製", "复制图表"),
+    ("Change Chart Type…", "グラフの種類の変更…", "更改图表类型…"),
+    ("Change Chart Type", "グラフの種類の変更", "更改图表类型"),
+    ("Add Chart Element", "グラフ要素を追加", "添加图表元素"),
+    ("Combine Repeated X Values", "同じ X の値をまとめる", "合并重复的 X 值"),
+    ("Sort by X", "X で並べ替え", "按 X 排序"),
+    ("Stop Tool", "ツールを終了", "停止工具"),
+    ("Rename…", "名前の変更…", "重命名…"),
+    ("Duplicate", "複製", "复制"),
+    ("Close", "閉じる", "关闭"),
+    # chart elements
+    ("Axes", "軸", "坐标轴"),
+    ("Axis Titles", "軸ラベル", "坐标轴标题"),
+    ("Chart Title", "グラフ タイトル", "图表标题"),
+    ("Data Labels", "データ ラベル", "数据标签"),
+    ("Error Bars", "誤差範囲", "误差线"),
+    ("Gridlines", "目盛線", "网格线"),
+    ("Legend", "凡例", "图例"),
+    ("Trendline", "近似曲線", "趋势线"),
+    ("None", "なし", "无"),
+    ("Primary Horizontal", "第 1 横軸", "主要横坐标轴"),
+    ("Primary Vertical", "第 1 縦軸", "主要纵坐标轴"),
+    ("Primary Major Horizontal", "第 1 主横軸", "主轴主要水平网格线"),
+    ("Primary Major Vertical", "第 1 主縦軸", "主轴主要垂直网格线"),
+    ("Primary Minor Horizontal", "第 1 補助横軸", "主轴次要水平网格线"),
+    ("Primary Minor Vertical", "第 1 補助縦軸", "主轴次要垂直网格线"),
+    ("Above Chart", "グラフの上", "图表上方"),
+    ("Right", "右", "右"),
+    ("Left", "左", "左"),
+    ("Top", "上", "顶部"),
+    ("Bottom", "下", "底部"),
+    ("Standard Error", "標準誤差", "标准误差"),
+    ("Standard Deviation", "標準偏差", "标准偏差"),
+    ("Percentage", "パーセンテージ", "百分比"),
+    ("Linear", "線形", "线性"),
+    ("Exponential", "指数", "指数"),
+    ("Logarithmic", "対数", "对数"),
+    ("Polynomial", "多項式", "多项式"),
+    ("Power", "累乗", "幂"),
+    ("Moving Average", "移動平均", "移动平均"),
+    ("More Title Options…", "その他のタイトル オプション…", "其他标题选项…"),
+    ("More Data Label Options…", "その他のデータ ラベル オプション…", "其他数据标签选项…"),
+    ("More Error Bar Options…", "その他の誤差範囲オプション…", "其他误差线选项…"),
+    ("More Trendline Options…", "その他の近似曲線オプション…", "其他趋势线选项…"),
+    ("Horizontal Axis", "横軸", "横坐标轴"),
+    ("Vertical Axis", "縦軸", "纵坐标轴"),
+    ("Horizontal Axis Title", "横軸ラベル", "横坐标轴标题"),
+    ("Vertical Axis Title", "縦軸ラベル", "纵坐标轴标题"),
+    # sheets and side panel
+    ("Data", "データ", "数据"),
+    ("Graph", "グラフ", "图表"),
+    ("Figure", "図", "组图"),
+    ("Dataset", "データセット", "数据集"),
+    ("X values", "X の値", "X 值"),
+    ("Series (Y)", "系列 (Y)", "系列 (Y)"),
+    ("Group by", "グループ化", "分组依据"),
+    ("Ctrl/Shift-click to pick several series.", "Ctrl/Shift キーを押しながらクリックで複数選択。",
+     "按住 Ctrl/Shift 单击可选择多个系列。"),
+    ("Tools", "ツール", "工具"),
+    ("Live update", "自動更新", "实时更新"),
+    ("Render", "描画", "绘制"),
+    ("No dataset loaded", "データセットが読み込まれていません", "未加载数据集"),
+    ("Clear", "クリア", "清除"),
+    ("Pen", "ペン", "笔"),
+    ("Highlighter", "蛍光ペン", "荧光笔"),
+    # format pane
+    ("Format", "書式設定", "设置格式"),
+    ("Format Chart Area", "グラフ エリアの書式設定", "设置图表区格式"),
+    ("Format Plot Area", "プロット エリアの書式設定", "设置绘图区格式"),
+    ("Format Chart Title", "グラフ タイトルの書式設定", "设置图表标题格式"),
+    ("Format Axis", "軸の書式設定", "设置坐标轴格式"),
+    ("Format Legend", "凡例の書式設定", "设置图例格式"),
+    ("Format Data Series", "データ系列の書式設定", "设置数据系列格式"),
+    ("Format Annotation", "注釈の書式設定", "设置注释格式"),
+    ("Open a CSV file to format its chart.", "CSV ファイルを開くとグラフの書式を設定できます。",
+     "打开 CSV 文件后即可设置图表格式。"),
+    ("Line", "線", "线条"),
+    ("Marker", "マーカー", "标记"),
+    ("Color", "色", "颜色"),
+    ("Transparency", "透明度", "透明度"),
+    ("Width", "幅", "宽度"),
+    ("Height", "高さ", "高度"),
+    ("Dash type", "実線/点線", "短划线类型"),
+    ("Cap type", "線の先端", "线端类型"),
+    ("Join type", "線の結合点", "联接类型"),
+    ("Smoothed line", "スムージング", "平滑线"),
+    ("Solid line", "線 (単色)", "实线"),
+    ("No line", "線なし", "无线条"),
+    ("Fill", "塗りつぶし", "填充"),
+    ("Fill color", "塗りつぶしの色", "填充颜色"),
+    ("Border", "枠線", "边框"),
+    ("Font", "フォント", "字体"),
+    ("Font size", "フォント サイズ", "字号"),
+    ("Text", "テキスト", "文本"),
+    ("Show chart title", "グラフ タイトルを表示", "显示图表标题"),
+    ("Show axis", "軸を表示", "显示坐标轴"),
+    ("Show axis title", "軸ラベルを表示", "显示坐标轴标题"),
+    ("Axis Options", "軸のオプション", "坐标轴选项"),
+    ("Axis Title", "軸ラベル", "坐标轴标题"),
+    ("Title Options", "タイトルのオプション", "标题选项"),
+    ("Legend Options", "凡例のオプション", "图例选项"),
+    ("Series Options", "系列のオプション", "系列选项"),
+    ("Series Colors", "系列の色", "系列颜色"),
+    ("Minimum", "最小値", "最小值"),
+    ("Maximum", "最大値", "最大值"),
+    ("Major unit", "主目盛間隔", "主要单位"),
+    ("Logarithmic scale", "対数目盛", "对数刻度"),
+    ("Values in reverse order", "軸を反転する", "逆序刻度值"),
+    ("Number format", "表示形式", "数字格式"),
+    ("Tick label size", "目盛ラベルのサイズ", "刻度标签大小"),
+    ("Position", "位置", "位置"),
+    ("Labels", "ラベル", "标签"),
+    ("Visible", "表示", "可见"),
+    ("Type", "種類", "类型"),
+    ("Direction", "方向", "方向"),
+    ("End caps", "終点スタイル", "末端样式"),
+    ("Polynomial order", "次数", "顺序"),
+    ("Moving average period", "区間", "周期"),
+    ("Display equation on chart", "グラフに数式を表示する", "显示公式"),
+    ("Display R-squared on chart", "グラフに R-2 乗値を表示する", "显示 R 平方值"),
+    ("Palette", "パレット", "调色板"),
+    ("Name", "名前", "名称"),
+    ("Alignment", "配置", "对齐方式"),
+    ("Delete", "削除", "删除"),
+    ("Automatic", "自動", "自动"),
+    ("Auto", "自動", "自动"),
+    ("No Fill", "塗りつぶしなし", "无填充"),
+    ("More Colors…", "その他の色…", "其他颜色…"),
+    ("No Fill (transparent)", "塗りつぶしなし (透明)", "无填充 (透明)"),
+    ("Major horizontal", "主横軸", "主要水平"),
+    ("Major vertical", "主縦軸", "主要垂直"),
+    ("Minor horizontal", "補助横軸", "次要水平"),
+    ("Minor vertical", "補助縦軸", "次要垂直"),
+    ("Bar width", "棒の幅", "条形宽度"),
+    ("Default line width", "既定の線の幅", "默认线宽"),
+    ("Default marker size", "既定のマーカー サイズ", "默认标记大小"),
+    ("Size (export)", "サイズ (エクスポート)", "尺寸 (导出)"),
+    ("Box around text", "テキストを枠で囲む", "文本加边框"),
+    ("Custom error column", "ユーザー設定の誤差列", "自定义误差列"),
+    # data sheet
+    ("New Table", "新しい表", "新建表格"),
+    ("Add Function…", "関数の追加…", "添加函数…"),
+    ("Add Function of This Column…", "この列の関数を追加…", "为此列添加函数…"),
+    ("Edit Function…", "関数の編集…", "编辑函数…"),
+    ("Convert to Values", "値に変換", "转换为数值"),
+    ("Copy", "コピー", "复制"),
+    ("Paste", "貼り付け", "粘贴"),
+    ("Clear Contents", "数式と値のクリア", "清除内容"),
+    ("Insert Row Above", "上に行を挿入", "在上方插入行"),
+    ("Insert Row Below", "下に行を挿入", "在下方插入行"),
+    ("Insert Column Left…", "左に列を挿入…", "在左侧插入列…"),
+    ("Insert Column Right…", "右に列を挿入…", "在右侧插入列…"),
+    ("Delete Row(s)", "行の削除", "删除行"),
+    ("Delete Column(s)", "列の削除", "删除列"),
+    ("Function", "関数", "函数"),
+    ("Of cells", "対象のセル", "单元格范围"),
+    ("Result", "結果", "结果"),
+    ("One value", "1 つの値", "单个值"),
+    ("One per row (fills down the column)", "行ごと (列に入力)", "每行一个 (向下填充)"),
+    ("New column name", "新しい列の名前", "新列名称"),
+    ("Open a CSV (Ctrl+O), or press New Table to type or paste data",
+     "CSV を開く (Ctrl+O) か、[新しい表] を押してデータを入力・貼り付けします",
+     "打开 CSV (Ctrl+O)，或点击“新建表格”输入或粘贴数据"),
+    # import
+    ("Import", "インポート", "导入"),
+    ("Table:", "表:", "表格:"),
+    ("Header on line", "見出しの行", "标题所在行"),
+    ("Data starts on line", "データの開始行", "数据起始行"),
+    ("Custom (set the lines below)", "ユーザー設定 (下で行を指定)", "自定义 (在下方设置行)"),
+    ("Tip: click a line in the file to use it as the header row.",
+     "ヒント: ファイル内の行をクリックすると見出し行になります。",
+     "提示：单击文件中的某一行可将其设为标题行。"),
+    ("<b>File</b> (header line in orange, data lines in green)",
+     "<b>ファイル</b> (見出し行はオレンジ、データ行は緑)",
+     "<b>文件</b> (标题行为橙色，数据行为绿色)"),
+    # export
+    ("File type", "ファイルの種類", "文件类型"),
+    ("Resolution", "解像度", "分辨率"),
+    ("JPG quality", "JPG の品質", "JPG 质量"),
+    # figure sheet
+    ("Insert Graph", "グラフの挿入", "插入图表"),
+    ("Image…", "画像…", "图片…"),
+    ("Shapes", "図形", "形状"),
+    ("Rectangle", "四角形", "矩形"),
+    ("Rounded Rectangle", "角丸四角形", "圆角矩形"),
+    ("Ellipse", "楕円", "椭圆"),
+    ("Arrow", "矢印", "箭头"),
+    ("Arrange", "配置", "排列"),
+    ("Align Left", "左揃え", "左对齐"),
+    ("Align Center", "左右中央揃え", "水平居中"),
+    ("Align Right", "右揃え", "右对齐"),
+    ("Align Top", "上揃え", "顶端对齐"),
+    ("Align Middle", "上下中央揃え", "垂直居中"),
+    ("Align Bottom", "下揃え", "底端对齐"),
+    ("Align to Page", "ページに合わせて配置", "对齐页面"),
+    ("Distribute Horizontally", "左右に整列", "横向分布"),
+    ("Distribute Vertically", "上下に整列", "纵向分布"),
+    ("Same Size", "同じサイズ", "相同大小"),
+    ("Layout Template", "レイアウト テンプレート", "版式模板"),
+    ("Panel Labels", "パネル ラベル", "面板标签"),
+    ("Remove Panel Labels", "パネル ラベルを削除", "删除面板标签"),
+    ("Bring to Front", "最前面へ移動", "置于顶层"),
+    ("Send to Back", "最背面へ移動", "置于底层"),
+    ("Fit", "全体表示", "适应"),
+    ("Export Figure…", "図をエクスポート…", "导出组图…"),
+    ("Fit Page to Content", "ページを内容に合わせる", "页面适应内容"),
+    ("Scale content with the page", "ページに合わせて内容を拡大縮小", "内容随页面缩放"),
+    ("Edit This Graph", "このグラフを編集", "编辑此图表"),
+    ("Edit Text", "テキストの編集", "编辑文本"),
+    ("Preset", "プリセット", "预设"),
+    ("Size", "サイズ", "大小"),
+    ("Background", "背景", "背景"),
+    ("Lock aspect ratio", "縦横比を固定", "锁定纵横比"),
+    ("Bold", "太字", "加粗"),
+    ("Colour", "色", "颜色"),
+    ("Line colour", "線の色", "线条颜色"),
+    ("Line width", "線の幅", "线宽"),
+    ("Arrow head", "矢印の先端", "箭头"),
+    ("Custom", "ユーザー設定", "自定义"),
+    ("<b>Page</b>", "<b>ページ</b>", "<b>页面</b>"),
+    ("<b>Export</b>", "<b>エクスポート</b>", "<b>导出</b>"),
+    ("<b>Position and size</b>", "<b>位置とサイズ</b>", "<b>位置和大小</b>"),
+    # settings menu
+    ("Display Language", "表示言語", "显示语言"),
+    ("Dark Mode", "ダーク モード", "深色模式"),
+    ("Light", "ライト", "浅色"),
+    ("Dark", "ダーク", "深色"),
+    ("Remember Window Layout", "ウィンドウの配置を記憶", "记住窗口布局"),
+    ("Default Export Settings…", "既定のエクスポート設定…", "默认导出设置…"),
+    ("Open Settings Folder", "設定フォルダーを開く", "打开设置文件夹"),
+    ("Reset All Settings…", "すべての設定をリセット…", "重置所有设置…"),
+    ("Copy System Info", "システム情報をコピー", "复制系统信息"),
+    ("About PubliGraph Suite", "PubliGraph Suite について", "关于 PubliGraph Suite"),
+    ("Version", "バージョン", "版本"),
+    ("Created by", "作成者", "作者"),
+    ("Operating system", "OS", "操作系统"),
+    ("Python", "Python", "Python"),
+    ("Libraries", "ライブラリ", "库"),
+    ("Settings file", "設定ファイル", "设置文件"),
+]
+
+TABLE: dict[str, dict[str, str]] = {
+    "ja": {en: ja for en, ja, _zh in _ROWS},
+    "zh": {en: zh for en, _ja, zh in _ROWS},
+}
+
+_SRC = "_i18n_src"  # dynamic property: the English text
+_OUT = "_i18n_out"  # dynamic property: what we last set
+
+
+def tr(text: str, lang: str | None = None) -> str:
+    """``text`` in the current (or given) language; English if unknown."""
+    lang = lang or (_translator.lang if _translator else DEFAULT)
+    return TABLE.get(lang, {}).get(text, text)
+
+
+class Translator(QObject):
+    """App-wide event filter that translates widgets when they are shown."""
+
+    def __init__(self, lang: str = DEFAULT) -> None:
+        super().__init__()
+        self.lang = lang if lang in LANGUAGES else DEFAULT
+
+    # -- public ---------------------------------------------------------------
+
+    def set_language(self, lang: str) -> None:
+        self.lang = lang if lang in LANGUAGES else DEFAULT
+        for w in QApplication.topLevelWidgets():
+            self.translate_tree(w)
+
+    def translate_tree(self, root: QWidget) -> None:
+        self._widget(root)
+        for w in root.findChildren(QWidget):
+            self._widget(w)
+        for a in root.findChildren(QAction):
+            self._text(a, a.text, a.setText, "a")
+
+    # -- event filter ---------------------------------------------------------
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if event.type() == QEvent.Type.Show and isinstance(obj, QWidget):
+            try:
+                self._widget(obj)
+            except RuntimeError:  # widget being deleted
+                pass
+        return False
+
+    # -- helpers --------------------------------------------------------------
+
+    def _text(self, obj, get, set_, key: str = "") -> None:
+        src_key, out_key = _SRC + key, _OUT + key
+        current = get()
+        src, out = obj.property(src_key), obj.property(out_key)
+        if src is None or current != out:  # first time, or the app changed the text since
+            src = current
+        new = TABLE.get(self.lang, {}).get(src, src)
+        obj.setProperty(src_key, src)
+        obj.setProperty(out_key, new)
+        if new != current:
+            set_(new)
+
+    def _widget(self, w: QWidget) -> None:
+        if isinstance(w, QLabel):
+            self._text(w, w.text, w.setText)
+        elif isinstance(w, QAbstractButton) and not w.property("_i18n_skip"):
+            self._text(w, w.text, w.setText)
+        elif isinstance(w, QGroupBox):
+            self._text(w, w.title, w.setTitle)
+        elif isinstance(w, QTabBar) and not w.property("_i18n_skip"):
+            for i in range(w.count()):
+                self._text_tab(w, i)
+        if isinstance(w, (QMenu, QMenuBar, QToolBar)) or w.isWindow():
+            for a in w.actions():
+                self._text(a, a.text, a.setText, "a")
+        if isinstance(w, QMenu):
+            m = w.menuAction()
+            self._text(m, m.text, m.setText, "a")
+        if w.isWindow() or isinstance(w, QDockWidget):
+            self._text(w, w.windowTitle, w.setWindowTitle, "t")
+
+    def _text_tab(self, bar: QTabBar, i: int) -> None:
+        key = f"tab{i}"
+        self._text(bar, lambda: bar.tabText(i), lambda t: bar.setTabText(i, t), key)
+
+
+_translator: Translator | None = None
+
+
+def install(app: QApplication, lang: str) -> Translator:
+    """Start translating (call once, before building windows)."""
+    global _translator
+    if _translator is None:
+        _translator = Translator(lang)
+        app.installEventFilter(_translator)
+    else:
+        _translator.lang = lang if lang in LANGUAGES else DEFAULT
+    return _translator
+
+
+def current_language() -> str:
+    return _translator.lang if _translator else DEFAULT
+
+
+def set_language(lang: str) -> None:
+    if _translator is not None:
+        _translator.set_language(lang)
