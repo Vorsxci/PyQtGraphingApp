@@ -9,29 +9,100 @@ from pathlib import Path
 
 import pandas as pd
 
+from .table_finder import (
+    TableRegion,
+    _is_number,
+    _width,
+    extend_region,
+    find_tables,
+    guess_delimiter,
+    is_plain_table,
+    read_lines,
+    read_region,
+    split_lines,
+)
+
 MAX_RECENT = 10
 
 
-def load_csv(path: str | Path) -> pd.DataFrame:
-    """Read a CSV (or TSV / semicolon-separated) file into a DataFrame.
+def load_csv(path: str | Path, region: TableRegion | None = None) -> pd.DataFrame:
+    """Read a CSV-like file into a DataFrame. See :func:`load_table`."""
+    return load_table(path, region)[0]
 
-    The delimiter is sniffed from the first few KB so files exported from
-    European-locale Excel (``;``) load without extra settings. Column names
-    are stripped of surrounding whitespace and a UTF-8 BOM, which Excel
-    likes to add.
+
+def load_table(path: str | Path, region: TableRegion | None = None
+               ) -> tuple[pd.DataFrame, TableRegion | None]:
+    """Read a CSV (or TSV / semicolon-separated) file.
+
+    Plain tables are read directly, with the delimiter sniffed so files from
+    European-locale Excel (``;``) load without extra settings. Files that carry
+    instrument metadata around the table are scanned with
+    :mod:`table_finder` and only the table is read; the region used is returned
+    (``None`` for a plain file) so a reload can read the same lines.
     """
     path = Path(path)
-    with path.open("r", encoding="utf-8-sig", newline="") as fh:
-        sample = fh.read(8192)
+    lines = read_lines(path)
+    if region is not None:
+        return _clean(read_region(lines, region)), region
+    if _looks_plain(lines):
+        return _clean(_read_plain(path, lines)), None
+    found = find_tables(lines)
+    if not found:
+        return _clean(_read_plain(path, lines)), None  # let pandas report what is wrong
+    if is_plain_table(lines, found[0]):
+        return _clean(_read_plain(path, lines)), None
+    return _clean(read_region(lines, found[0])), found[0]
+
+
+def detect_region(path: str | Path) -> TableRegion | None:
+    """The table found inside a file with extra info, or None for a plain CSV."""
+    lines = read_lines(path)
+    if _looks_plain(lines):
+        return None
+    found = find_tables(lines)
+    if not found or is_plain_table(lines, found[0]):
+        return None
+    return found[0]
+
+
+def _clean(df: pd.DataFrame) -> pd.DataFrame:
+    df.columns = [str(c).strip().lstrip("\ufeff") for c in df.columns]
+    return df
+
+
+def _read_plain(path: Path, lines: list[str]) -> pd.DataFrame:
+    sample = "\n".join(lines[:200])
     sep = ","
     if sample:
         try:
             sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
         except csv.Error:
-            sep = ","
-    df = pd.read_csv(path, sep=sep, encoding="utf-8-sig")
-    df.columns = [str(c).strip() for c in df.columns]
-    return df
+            sep = guess_delimiter(lines)
+    return pd.read_csv(path, sep=sep, encoding="utf-8-sig")
+
+
+def _looks_plain(lines: list[str]) -> bool:
+    """Header on line 1 and every other non-blank line has the same number of
+    fields: an ordinary CSV, read as-is (text-heavy tables included)."""
+    body = [ln for ln in lines if ln.strip()]
+    if len(body) < 2:
+        return True
+    sep = guess_delimiter(lines)
+    rows = split_lines(body, sep)
+    n = len(rows[0])
+    if n < 2 or any(len(r) != n for r in rows):
+        return False
+    first = rows[0]
+    # a header-ish first line: all names filled, not all numbers
+    if not all(first) or all(_is_number(c) for c in first):
+        return False
+    # instrument metadata padded with commas: short rows full of blanks
+    if not all(_width(r) >= max(1, n // 2) for r in rows[1:]):
+        return False
+    # "Key,value" metadata has the same width as a 2-column table: a table
+    # that starts further down the file gives it away
+    found = find_tables(lines, sep)
+    return not found or found[0].header_row in (0, None) and found[0].first_row <= 1
 
 
 def numeric_columns(df: pd.DataFrame) -> list[str]:
@@ -92,6 +163,7 @@ class Dataset:
     path: Path | None  # None for data that only lives in a project file
     df: pd.DataFrame
     functions: list = field(default_factory=list)  # data_functions.ColumnFunction recipes
+    region: TableRegion | None = None  # where the table sits in a file with extra info
 
 
 @dataclass
@@ -111,16 +183,21 @@ class DatasetRegistry:
 
     # -- loading -----------------------------------------------------------
 
-    def load(self, path: str | Path) -> Dataset:
-        """Load ``path``; reloading a path already open replaces its data."""
+    def load(self, path: str | Path, region: TableRegion | None = None) -> Dataset:
+        """Load ``path``; reloading a path already open replaces its data.
+
+        ``region`` picks the table inside a file with instrument metadata; by
+        default it is found automatically.
+        """
         path = Path(path).resolve()
+        df, region = load_table(path, region)
         for ds in self.datasets.values():
             if ds.path == path:
-                ds.df = load_csv(path)
+                ds.df, ds.region = df, region
                 self._remember(path)
                 return ds
         key = self._unique_key(path.stem)
-        ds = Dataset(key=key, path=path, df=load_csv(path))
+        ds = Dataset(key=key, path=path, df=df, region=region)
         self.datasets[key] = ds
         self._remember(path)
         return ds
@@ -129,17 +206,22 @@ class DatasetRegistry:
         ds = self.datasets[key]
         if ds.path is None or not ds.path.exists():
             raise FileNotFoundError(f"The original file for {key!r} is not available.")
-        ds.df = load_csv(ds.path)
+        region = ds.region
+        if region is not None:
+            # same place in the file, but follow the table if rows were added
+            region = extend_region(read_lines(ds.path), region.header_row, region.first_row,
+                                   region.sep)
+        ds.df, ds.region = load_table(ds.path, region)
         if ds.functions:
             from .data_functions import apply_functions
             apply_functions(ds.df, ds.functions)
         return ds
 
     def add(self, key: str, df: pd.DataFrame, path: str | Path | None = None,
-            functions: list | None = None) -> Dataset:
+            functions: list | None = None, region: TableRegion | None = None) -> Dataset:
         """Register an in-memory table (e.g. from a project file) under ``key``."""
         ds = Dataset(key=key, path=Path(path) if path else None, df=df,
-                     functions=list(functions or []))
+                     functions=list(functions or []), region=region)
         self.datasets[key] = ds
         return ds
 

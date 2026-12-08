@@ -49,8 +49,21 @@ from .data_functions import (
     rows_inserted,
 )
 
-FUNCTION_BG = QColor("#eef3fb")
-MISSING_BG = QColor("#fdf3f3")
+FUNCTION_TINT = QColor("#3a78d8")  # blended lightly into the app's own cell colour
+
+
+def function_background() -> QColor:
+    """Formula cells: the app's cell colour with a faint blue tint, so it reads
+    well in both light and dark Windows themes."""
+    from PyQt6.QtGui import QPalette
+    base = QGuiApplication.palette().color(QPalette.ColorRole.Base)
+    a = 0.16
+    return QColor(
+        round(base.red() * (1 - a) + FUNCTION_TINT.red() * a),
+        round(base.green() * (1 - a) + FUNCTION_TINT.green() * a),
+        round(base.blue() * (1 - a) + FUNCTION_TINT.blue() * a),
+    )
+
 MAX_UNDO = 50
 
 
@@ -172,10 +185,10 @@ class DataFrameModel(QAbstractTableModel):
             f = self.function_at(index.row(), index.column())
             return f"= {f.describe([str(c) for c in self._df.columns])}" if f else None
         if role == Qt.ItemDataRole.BackgroundRole:
+            # Empty cells keep the app's own colour (no tint), so typed text
+            # stays readable in light and dark themes.
             if self.function_at(index.row(), index.column()):
-                return FUNCTION_BG
-            if pd.isna(value):
-                return MISSING_BG  # make gaps easy to spot
+                return function_background()
         return None
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole) -> bool:  # noqa: N802

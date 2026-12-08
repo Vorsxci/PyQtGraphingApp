@@ -41,6 +41,7 @@ class DatasetRecord:
     source: str  # original CSV path ("" if unknown)
     df: pd.DataFrame
     functions: list[dict] = field(default_factory=list)  # ColumnFunction.to_dict()
+    region: dict | None = None  # table_finder.TableRegion.to_dict() for instrument files
 
 
 @dataclass
@@ -59,7 +60,7 @@ def save_project(path: str | Path, project: Project) -> Path:
         "format": "PubliGraph Suite project",
         "version": FORMAT_VERSION,
         "datasets": [{"key": d.key, "source": d.source, "file": f"data/{i}.csv",
-                      "functions": d.functions}
+                      "functions": d.functions, "region": d.region}
                      for i, d in enumerate(project.datasets)],
         "graphs": [{"name": g.name, "uid": g.uid, "spec": g.spec} for g in project.graphs],
         "active_graph": project.active_graph,
@@ -84,7 +85,8 @@ def load_project(path: str | Path) -> Project:
         for d in meta.get("datasets", []):
             df = pd.read_csv(io.BytesIO(zf.read(d["file"])))
             datasets.append(DatasetRecord(key=d["key"], source=d.get("source", ""), df=df,
-                                          functions=list(d.get("functions", []))))
+                                          functions=list(d.get("functions", [])),
+                                          region=d.get("region")))
     graphs = [GraphDoc(name=g["name"], spec=g["spec"], uid=g.get("uid") or uuid.uuid4().hex)
               for g in meta.get("graphs", [])]
     active = int(meta.get("active_graph", 0))

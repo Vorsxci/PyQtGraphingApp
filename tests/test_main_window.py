@@ -380,3 +380,45 @@ def test_copy_graph_to_clipboard_and_export_options(window, tmp_path, qapp):
     out = tmp_path / "g.jpg"
     plotter.export(w.registry.get("replicate_timecourse"), w.current_spec(), str(out), dpi=100, quality=70)
     assert out.read_bytes()[:2] == b"\xff\xd8"
+
+
+def test_instrument_csv_asks_which_table(window, tmp_path):
+    from graphsuite.import_dialog import ImportDialog
+
+    asked = []
+
+    def chooser(path, parent):
+        dlg = ImportDialog(path, parent)
+        asked.append(dlg)
+        return dlg.region()
+
+    w = window
+    w.import_chooser = chooser
+    w.load_path(EXAMPLES / "monthly_sales.csv")  # plain: no dialog
+    assert not asked
+    w.load_path(EXAMPLES / "plate_reader_export.csv")
+    assert len(asked) == 1
+    dlg = asked[0]
+    assert dlg.preview_model.frame().shape == (4, 5)
+    ds = w.registry.datasets["plate_reader_export"]
+    assert list(ds.df.columns)[:3] == ["Time (min)", "T° 600", "A1"]
+    assert w.current_spec().x == "Time (min)"
+
+    # clicking a line uses it as the header; custom choice shows in the combo
+    dlg._raw_clicked(14, 0)
+    assert dlg.region().header_row == 14
+    dlg.header_check.setChecked(False)
+    assert dlg.region().header_row is None
+    assert dlg.table_combo.currentIndex() == len(dlg.tables)  # "Custom"
+
+    # the region survives a project round trip
+    path = tmp_path / "p.pgs"
+    w._write_project(path)
+    w.open_project(path)
+    assert w.registry.datasets["plate_reader_export"].region.header_row == 14
+
+    # cancelling the dialog loads nothing
+    w.import_chooser = lambda path, parent: None
+    n = len(w.registry)
+    w.load_path(EXAMPLES / "plate_reader_export.csv", ask=True)
+    assert len(w.registry) == n

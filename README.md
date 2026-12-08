@@ -70,6 +70,7 @@ The chart tools follow Excel's layout:
 | Several graphs at once | Graph sub-tabs above the chart: **+** (`Ctrl+Shift+N`) adds one, double-click to rename, drag to reorder, right-click to duplicate or close. Each graph keeps its own settings and undo history |
 | Save the whole session | *File › Save Project* (`Ctrl+S`) writes one `.pgs` file holding the data and every graph; *Open Project…* (`Ctrl+Shift+O`) or dropping a `.pgs` on the exe reopens it. Your original CSVs are never modified |
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
+| Instrument exports (plate readers, spectrophotometers…) | Files with instrument info, dates or notes around the table open an import window: the table is found automatically and highlighted, extra info is skipped. Pick another table if the file holds several, or click a line to make it the header. Kinetic times like `0:10:00` become minutes, `OVRFLW` becomes a gap. **File › Import CSV with Options…** shows the window for any file. Reload reads the same table again |
 | Reload the current file after editing it in Excel | **Reload** or `F5` |
 | Map data | Left panel: X values, one or more series (Ctrl/Shift-click), optional *Group by* column for long-format data, optional *Aggregate per X* (mean, median, sum, min, max, count, std) |
 | Choose the chart | **Change Chart Type…** (`Ctrl+T`): families on the left, variants across the top, each previewed with your own data |
@@ -91,6 +92,8 @@ Untick **Live update** for big files and press **Render** when ready.
 ![The Data sheet with Mean and Mean stdev function columns](docs/screenshot-data-tab.png)
 
 ![Add Function](docs/screenshot-add-function.png)
+
+![Import an instrument CSV](docs/screenshot-import.png)
 
 ![The Figure sheet](docs/screenshot-figure.png)
 
@@ -156,6 +159,8 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/main_window.py` | Window: top bar, sheet tabs, graph sub-tabs, data panel, canvas + toolbar, Add Chart Element menu, project save/open, status bar | yes |
 | `graphsuite/figure_canvas.py` | The Figure sheet: page, graph/image/text/shape items on a `QGraphicsScene`, format panel, layout undo, PNG/JPG/SVG export | yes |
 | `graphsuite/data_functions.py` | Function columns (`ColumnFunction` recipes: Average, Stdev, SEM, …) recomputed row by row | no |
+| `graphsuite/table_finder.py` | Finds the data table inside CSVs with instrument metadata around it (delimiter, header row, data lines) | no |
+| `graphsuite/import_dialog.py` | Import window: raw file with the detected table highlighted, table/line pickers, preview | yes |
 | `graphsuite/data_view.py` | The Data sheet: editable spreadsheet over the DataFrame (only visible cells are drawn), paste, Add Function dialog, data undo | yes |
 | `graphsuite/format_pane.py` | The Format pane | yes |
 | `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
