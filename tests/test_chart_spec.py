@@ -7,8 +7,12 @@ def test_round_trip_through_json():
     spec = ChartSpec(chart_family="Bar/Column", variant="Stacked Column", x="month",
                      y=["north", "south"], transforms={"aggregate": "sum"},
                      style=StyleOptions(title="Sales", font_size=12))
+    spec.elements.legend = "bottom"
+    spec.y_axis.minimum = 0
+    spec.series_style("north").color = "#123456"
     again = ChartSpec.from_dict(json.loads(json.dumps(spec.to_dict())))
     assert again == spec
+    assert again.series["north"].color == "#123456"
 
 
 def test_from_dict_ignores_unknown_keys_and_accepts_single_y():

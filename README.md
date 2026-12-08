@@ -5,7 +5,7 @@ A desktop app for making publication-quality charts from CSV files, built on
 save it as CSV, and use Graph Suite to map columns, pick a chart family and
 variant, style it, and export PNG / SVG / PDF.
 
-![Clustered column chart](docs/screenshot-bar.png)
+![Main window with the Format pane](docs/screenshot-format-pane.png)
 
 ## Run it
 
@@ -55,32 +55,49 @@ The icon lives in `graphsuite/resources/`; `python packaging/make_icon.py` regen
 
 ### Using the app
 
+The chart tools follow Excel's layout:
+
 | Action | How |
 | --- | --- |
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
 | Reload the current file after editing it in Excel | **Reload** or `F5` |
-| Choose the chart | **Chart** family and variant drop-downs in the top bar |
-| Map data | Left panel: X column, one or more Y columns (Ctrl/Shift-click), optional *Group by* column for long-format data |
-| Aggregate repeated X values | *Aggregate per X*: mean, median, sum, min, max, count, std; add *Error bars* (std or SEM) |
-| Style | Title, axis labels, palette, font size, line width, legend, grid |
-| Zoom / pan | matplotlib toolbar above the chart |
-| Export | **Export…** or `Ctrl+E` → PNG (300 dpi), SVG (editable text) or PDF (embedded fonts) |
+| Map data | Left panel: X values, one or more series (Ctrl/Shift-click), optional *Group by* column for long-format data, optional *Aggregate per X* (mean, median, sum, min, max, count, std) |
+| Choose the chart | **Change Chart Type…** (`Ctrl+T`): families on the left, variants across the top, each previewed with your own data |
+| Add or remove chart elements | **Add Chart Element ▾**: Axes, Axis Titles, Chart Title, Data Labels, Error Bars, Gridlines, Legend, Trendline |
+| Format anything | Click any part of the chart (a series, its error bars or trendline, the title, an axis, the legend, the plot or chart area). The **Format** pane on the right (`Ctrl+1`) shows its options in collapsible sections, e.g. for a series: Line (colour, transparency, width, dash, cap, join, smoothed line), Marker, Fill, Error Bars, Trendline |
+| Zoom / pan | matplotlib toolbar above the chart (turn the tool off again to click-select) |
+| Export | **Export…** or `Ctrl+E` → PNG (300 dpi), SVG (editable text) or PDF (embedded fonts). The export size is set under *Format Chart Area › Size* |
 
 Untick **Live update** for big files and press **Render** when ready.
 
-Two sample files live in `examples/`: `monthly_sales.csv` (wide format, one
-column per series) and `long_format_experiment.csv` (long format: group by
-`condition`, aggregate with mean + SEM).
+**Error bars from your own columns.** If the CSV has columns such as
+`S1 stdev`, `S1_sd` or `SEM S1` next to `S1`, they are linked to that series
+automatically (and left out of the default series selection). Choose
+*Add Chart Element › Error Bars › Custom (from columns)* to show them; any
+series' column can be changed in *Format Data Series › Error Bars*.
 
-![Grouped line chart with SEM bands](docs/screenshot-line.png)
+Sample files in `examples/`:
+
+- `replicate_timecourse.csv`: replicates `S1`–`S3` over time with a stdev column each (try *X Y (Scatter) › Scatter with Smooth Lines and Markers* plus custom error bars).
+- `monthly_sales.csv`: wide format, one column per series.
+- `long_format_experiment.csv`: long format; group by `condition`, aggregate with mean.
+
+![Change Chart Type dialog](docs/screenshot-chart-type.png)
 
 ## Chart types available now
 
 - **Line**: Line, Line with Markers, Step, Stacked Area
+- **X Y (Scatter)**: Scatter, with Smooth Lines and Markers, with Smooth Lines, with Straight Lines and Markers, with Straight Lines
 - **Bar/Column**: Clustered, Stacked and 100% Stacked, each as Column (vertical) or Bar (horizontal)
 
-Planned next: hover-cascading chart menus, Pie, Scatter, Histogram, Surface,
-secondary Y axis, rolling statistics and outlier detection (z-score / IQR).
+Chart elements: axes, axis titles, chart title, data labels, error bars
+(standard error, percentage, standard deviation, fixed value, custom columns;
+both/plus/minus, with or without caps), major/minor gridlines, legend
+(right/top/left/bottom/inside), trendlines (linear, exponential, logarithmic,
+polynomial, power, moving average; optional equation and R²).
+
+Planned next: Pie, Histogram, Surface, secondary Y axis, multi-CSV merge,
+rolling statistics and outlier detection (z-score / IQR).
 
 ## Architecture
 
@@ -101,11 +118,14 @@ plotter.export(df, spec, "sales.svg")
 
 | Module | Role | Qt? |
 | --- | --- | --- |
-| `graphsuite/chart_spec.py` | `ChartSpec` / `StyleOptions` dataclasses, chart catalogue, validation, JSON round-trip | no |
+| `graphsuite/chart_spec.py` | `ChartSpec` with `StyleOptions`, `ChartElements`, `AxisOptions` and per-series `SeriesStyle`; chart catalogue, validation, JSON round-trip | no |
 | `graphsuite/data_loader.py` | CSV loading, named dataset registry, reload, recent files | no |
-| `graphsuite/transforms.py` | Shapes data for plotting: grouping, aggregation, error values, % of total | no |
-| `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw(fig, df, spec)`, `export(...)`, publication style | no |
-| `graphsuite/main_window.py` | Window: top bar, left inspector, canvas + toolbar, status bar | yes |
+| `graphsuite/transforms.py` | Shapes data for plotting (grouping, aggregation, error values, % of total), smoothed lines, trendline fitting | no |
+| `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw`, `export`, `render_png` (previews), `hit_test` (click-to-select), publication style | no |
+| `graphsuite/main_window.py` | Window: top bar, data panel, canvas + toolbar, Add Chart Element menu, status bar | yes |
+| `graphsuite/format_pane.py` | The Format pane | yes |
+| `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
+| `graphsuite/widgets.py` | Collapsible sections, colour picker | yes |
 | `graphsuite/app.py` | Entry point, app icon, error dialog | yes |
 | `packaging/` | PyInstaller spec, launcher script, icon generator (`build_exe.bat` drives them) | n/a |
 

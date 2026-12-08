@@ -2,14 +2,20 @@
 
 A :class:`ChartSpec` is the single contract between the GUI and the plot
 engine. The GUI edits a spec; :func:`graphsuite.plotter.render` turns a
-spec plus a DataFrame into a matplotlib ``Figure``. Because a spec is just a
-dataclass that round-trips through ``dict``/JSON, it can also be saved as a
-preset, diffed, or built by hand in a script.
+spec plus a DataFrame into a matplotlib ``Figure``. Because a spec is just
+nested dataclasses that round-trip through ``dict``/JSON, it can also be
+saved as a preset, diffed, or built by hand in a script.
+
+The spec is organised the way Excel's chart tools are:
+
+* ``chart_family`` / ``variant``    -> "Change Chart Type"
+* ``elements`` (:class:`ChartElements`) -> "Add Chart Element"
+* ``style``, ``x_axis``/``y_axis``, ``series`` -> the "Format ..." pane
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from typing import Any
 
 import pandas as pd
@@ -18,14 +24,20 @@ import pandas as pd
 # Chart catalogue
 # ---------------------------------------------------------------------------
 
-#: Chart families and their variants, in menu order. Families listed here
-#: but not yet in :data:`IMPLEMENTED_FAMILIES` are planned (see README).
+#: Chart families and their variants, in menu order.
 CHART_FAMILIES: dict[str, list[str]] = {
     "Line": [
         "Line",
         "Line with Markers",
         "Step",
         "Stacked Area",
+    ],
+    "X Y (Scatter)": [
+        "Scatter",
+        "Scatter with Smooth Lines and Markers",
+        "Scatter with Smooth Lines",
+        "Scatter with Straight Lines and Markers",
+        "Scatter with Straight Lines",
     ],
     "Bar/Column": [
         "Clustered Column",
@@ -38,13 +50,61 @@ CHART_FAMILIES: dict[str, list[str]] = {
 }
 
 #: Families the plotter can draw today.
-IMPLEMENTED_FAMILIES: tuple[str, ...] = ("Line", "Bar/Column")
+IMPLEMENTED_FAMILIES: tuple[str, ...] = tuple(CHART_FAMILIES)
+
+#: Families whose X axis must be numeric.
+NUMERIC_X_FAMILIES: tuple[str, ...] = ("X Y (Scatter)",)
 
 #: Aggregations understood by :mod:`graphsuite.transforms`.
 AGGREGATIONS: tuple[str, ...] = ("none", "mean", "median", "sum", "min", "max", "count", "std")
 
-#: Error-bar sources available when aggregating.
-ERROR_BARS: tuple[str, ...] = ("none", "std", "sem")
+#: Error-bar kinds, named as in Excel's Error Bars menu.
+ERROR_BAR_KINDS: dict[str, str] = {
+    "none": "None",
+    "std_error": "Standard Error",
+    "percentage": "Percentage",
+    "std_dev": "Standard Deviation",
+    "fixed": "Fixed Value",
+    "custom": "Custom (from columns)",
+}
+ERROR_DIRECTIONS: tuple[str, ...] = ("both", "plus", "minus")
+
+TRENDLINE_KINDS: dict[str, str] = {
+    "none": "None",
+    "linear": "Linear",
+    "exponential": "Exponential",
+    "logarithmic": "Logarithmic",
+    "polynomial": "Polynomial",
+    "power": "Power",
+    "moving_average": "Moving Average",
+}
+
+LEGEND_POSITIONS: tuple[str, ...] = ("none", "right", "top", "left", "bottom", "best")
+DATA_LABEL_POSITIONS: tuple[str, ...] = ("none", "center", "above", "below", "left", "right")
+
+LINE_MODES: tuple[str, ...] = ("automatic", "solid", "none")
+DASH_STYLES: dict[str, Any] = {
+    "solid": "-",
+    "dash": (0, (5, 2.5)),
+    "long dash": (0, (9, 3)),
+    "dot": (0, (1, 2)),
+    "dash dot": (0, (5, 2, 1, 2)),
+    "long dash dot dot": (0, (9, 2, 1, 2, 1, 2)),
+}
+CAP_STYLES: tuple[str, ...] = ("round", "flat", "square")
+JOIN_STYLES: tuple[str, ...] = ("round", "bevel", "miter")
+MARKER_MODES: tuple[str, ...] = ("automatic", "none", "built-in")
+MARKER_SHAPES: dict[str, str] = {
+    "circle": "o",
+    "square": "s",
+    "diamond": "D",
+    "triangle": "^",
+    "triangle down": "v",
+    "x": "x",
+    "plus": "+",
+    "star": "*",
+    "dash": "_",
+}
 
 
 def variants_for(family: str) -> list[str]:
@@ -56,6 +116,13 @@ def default_variant(family: str) -> str:
     return CHART_FAMILIES[family][0]
 
 
+def family_of(variant: str) -> str | None:
+    for fam, variants in CHART_FAMILIES.items():
+        if variant in variants:
+            return fam
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Spec dataclasses
 # ---------------------------------------------------------------------------
@@ -63,22 +130,96 @@ def default_variant(family: str) -> str:
 
 @dataclass
 class StyleOptions:
-    """Labels and look of the figure."""
+    """Chart-wide text and look ("Format Chart Area" / "Format Chart Title")."""
 
     title: str = ""
+    title_size: float | None = None  # None -> 1.2 x font_size
+    title_bold: bool = True
+    title_loc: str = "center"  # center | left | right
     xlabel: str = ""  # empty -> use the X column name
     ylabel: str = ""  # empty -> use the Y column name(s)
-    legend: bool = True
-    legend_loc: str = "best"
-    grid: bool = True
     font_size: float = 10.0
-    line_width: float = 1.8
-    marker_size: float = 5.0
+    font_family: str = "sans-serif"
+    line_width: float = 1.8  # default for series without their own width
+    marker_size: float = 5.0  # default for series without their own size
     bar_width: float = 0.8  # fraction of the category slot
     palette: str = "okabe-ito"
+    background: str = "#ffffff"  # chart area
+    plot_background: str = "#ffffff"  # plot area
     figure_width_in: float = 6.4
     figure_height_in: float = 4.0
     dpi: int = 150
+    # Kept for presets saved before ChartElements existed.
+    legend: bool = True
+    grid: bool = True
+
+
+@dataclass
+class ChartElements:
+    """Which chart elements are shown ("Add Chart Element")."""
+
+    axis_x: bool = True
+    axis_y: bool = True
+    axis_title_x: bool = True
+    axis_title_y: bool = True
+    chart_title: bool = True  # shown when there is title text
+    data_labels: str = "none"  # one of DATA_LABEL_POSITIONS
+    data_label_format: str = "{:.3g}"
+    error_bars: str = "none"  # key of ERROR_BAR_KINDS
+    error_amount: float | None = None  # % for percentage, value for fixed, n for std_dev
+    error_direction: str = "both"
+    error_cap: bool = True
+    gridlines_major_x: bool = False
+    gridlines_major_y: bool = True
+    gridlines_minor_x: bool = False
+    gridlines_minor_y: bool = False
+    legend: str = "best"  # one of LEGEND_POSITIONS
+    legend_font_size: float | None = None
+    trendline: str = "none"  # default for series without their own trendline
+
+
+@dataclass
+class AxisOptions:
+    """One axis ("Format Axis")."""
+
+    minimum: float | None = None
+    maximum: float | None = None
+    log_scale: bool = False
+    reverse: bool = False
+    major_unit: float | None = None
+    tick_label_size: float | None = None
+
+
+@dataclass
+class SeriesStyle:
+    """Look of one series ("Format Data Series"). ``None`` = automatic."""
+
+    display_name: str | None = None
+    visible: bool = True
+    # Line
+    line: str = "automatic"  # one of LINE_MODES
+    color: str | None = None
+    transparency: float = 0.0  # 0..1, like Excel's 0-100 %
+    width: float | None = None
+    dash: str = "solid"
+    cap: str = "round"
+    join: str = "round"
+    smooth: bool | None = None  # None -> decided by the chart variant
+    # Marker
+    marker: str = "automatic"  # one of MARKER_MODES
+    marker_shape: str = "circle"
+    marker_size: float | None = None
+    marker_fill: str | None = None  # None -> line colour
+    marker_edge: str | None = None  # None -> line colour
+    # Fill (bars / areas)
+    fill: str | None = None  # None -> line colour
+    # Per-series extras
+    error_column: str | None = None  # used when error_bars == "custom"
+    trendline: str | None = None  # None -> elements.trendline
+    trend_order: int = 2
+    trend_period: int = 2
+    trend_show_equation: bool = False
+    trend_show_r2: bool = False
 
 
 @dataclass
@@ -96,6 +237,18 @@ class ChartSpec:
     transforms: dict[str, Any] = field(default_factory=dict)
     overlays: list[dict[str, Any]] = field(default_factory=list)  # reserved
     style: StyleOptions = field(default_factory=StyleOptions)
+    elements: ChartElements = field(default_factory=ChartElements)
+    x_axis: AxisOptions = field(default_factory=AxisOptions)
+    y_axis: AxisOptions = field(default_factory=AxisOptions)
+    series: dict[str, SeriesStyle] = field(default_factory=dict)
+
+    # -- helpers -----------------------------------------------------------
+
+    def series_style(self, name: str) -> SeriesStyle:
+        """Return the style for series ``name``, creating it if needed."""
+        if name not in self.series:
+            self.series[name] = SeriesStyle()
+        return self.series[name]
 
     # -- serialisation -----------------------------------------------------
 
@@ -104,15 +257,22 @@ class ChartSpec:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChartSpec":
-        known = {f.name for f in fields(cls)}
-        kwargs = {k: v for k, v in data.items() if k in known}
-        style = kwargs.get("style")
-        if isinstance(style, dict):
-            style_known = {f.name for f in fields(StyleOptions)}
-            kwargs["style"] = StyleOptions(**{k: v for k, v in style.items() if k in style_known})
+        kwargs = _filter(cls, data)
+        for name, sub in (("style", StyleOptions), ("elements", ChartElements),
+                          ("x_axis", AxisOptions), ("y_axis", AxisOptions)):
+            if isinstance(kwargs.get(name), dict):
+                kwargs[name] = sub(**_filter(sub, kwargs[name]))
+        if isinstance(kwargs.get("series"), dict):
+            kwargs["series"] = {
+                k: SeriesStyle(**_filter(SeriesStyle, v)) if isinstance(v, dict) else v
+                for k, v in kwargs["series"].items()
+            }
         if isinstance(kwargs.get("y"), str):
             kwargs["y"] = [kwargs["y"]]
         return cls(**kwargs)
+
+    def copy(self) -> "ChartSpec":
+        return ChartSpec.from_dict(self.to_dict())
 
     # -- validation --------------------------------------------------------
 
@@ -134,9 +294,10 @@ class ChartSpec:
         agg = self.transforms.get("aggregate", "none")
         if agg not in AGGREGATIONS:
             problems.append(f"Unknown aggregation '{agg}'.")
-        err = self.transforms.get("error_bars", "none")
-        if err not in ERROR_BARS:
-            problems.append(f"Unknown error-bar source '{err}'.")
+        if self.elements.error_bars not in ERROR_BAR_KINDS:
+            problems.append(f"Unknown error-bar kind '{self.elements.error_bars}'.")
+        if self.elements.legend not in LEGEND_POSITIONS:
+            problems.append(f"Unknown legend position '{self.elements.legend}'.")
 
         if df is not None:
             cols = set(map(str, df.columns))
@@ -148,6 +309,13 @@ class ChartSpec:
                     problems.append(f"Y column '{col}' is not in the dataset.")
                 elif agg != "count" and not pd.api.types.is_numeric_dtype(df[col]):
                     problems.append(f"Y column '{col}' is not numeric.")
+            if (self.chart_family in NUMERIC_X_FAMILIES and self.x and self.x in cols
+                    and not pd.api.types.is_numeric_dtype(df[self.x])):
+                problems.append(f"Scatter charts need a numeric X column; '{self.x}' is text.")
+            if self.elements.error_bars == "custom":
+                for name, st in self.series.items():
+                    if st.error_column and st.error_column not in cols:
+                        problems.append(f"Error column '{st.error_column}' is not in the dataset.")
         return problems
 
     def summary(self) -> str:
@@ -160,3 +328,10 @@ class ChartSpec:
         if agg != "none":
             parts.append(f"agg={agg}")
         return " | ".join(parts)
+
+
+def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:
+    """Keep only keys that are fields of dataclass ``cls`` (tolerates old presets)."""
+    assert is_dataclass(cls)
+    known = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in known}

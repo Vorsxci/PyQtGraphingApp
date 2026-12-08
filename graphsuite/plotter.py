@@ -1,41 +1,79 @@
 """Plot engine: ``(DataFrame, ChartSpec) -> matplotlib Figure``. No Qt here.
 
 Use :func:`render` to get a standalone Figure (scripts, tests, batch export),
-or :func:`draw` to draw onto an existing Figure (the GUI canvas reuses one).
+:func:`draw` to draw onto an existing Figure (the GUI canvas reuses one),
+:func:`render_png` for thumbnails, and :func:`hit_test` to find which chart
+element is under a mouse position (used for click-to-format).
+
+Every artist that the user can format carries a ``gid`` naming its element:
+``chart_area``, ``plot_area``, ``title``, ``axis_title_x``, ``axis_title_y``,
+``legend``, ``series:<name>``, ``errorbars:<name>``, ``trendline:<name>``.
 """
 
 from __future__ import annotations
 
+import io
 from contextlib import contextmanager
 from typing import Iterator
 
+import matplotlib as mpl
+import matplotlib.transforms as mtransforms
 import numpy as np
 import pandas as pd
-from matplotlib.figure import Figure
 from matplotlib.axes import Axes
-import matplotlib as mpl
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
-from .chart_spec import ChartSpec, StyleOptions
-from .transforms import PlotData, percent_of_total, prepare
+from .chart_spec import (
+    DASH_STYLES,
+    MARKER_SHAPES,
+    ChartSpec,
+    SeriesStyle,
+    StyleOptions,
+)
+from .transforms import PlotData, fit_trendline, percent_of_total, prepare, smooth_curve
 
-#: Colour-blind-safe qualitative palettes.
+#: Colour-blind-safe qualitative palettes (plus Excel's for familiarity).
 PALETTES: dict[str, list[str]] = {
     # Okabe & Ito (2008), reordered so the first colours carry most contrast.
     "okabe-ito": ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7",
                   "#56B4E9", "#F0E442", "#000000"],
+    "excel": ["#156082", "#E97132", "#196B24", "#0F9ED5", "#A02B93", "#4EA72E"],
     "tableau": ["#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F",
                 "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F", "#BAB0AC"],
     "grayscale": ["#000000", "#555555", "#888888", "#BBBBBB"],
 }
 
+#: Marker shapes used, in turn, for scatter series whose marker is "automatic".
+AUTO_MARKERS = ["o", "s", "D", "^", "v", "x", "*", "+"]
+
+_CAPS = {"round": "round", "flat": "butt", "square": "projecting"}
+
+# variant: (line, markers, smooth, step)
+_LINE_VARIANTS = {
+    "Line": (True, False, False, False),
+    "Line with Markers": (True, True, False, False),
+    "Step": (True, False, False, True),
+    "Scatter": (False, True, False, False),
+    "Scatter with Smooth Lines and Markers": (True, True, True, False),
+    "Scatter with Smooth Lines": (True, False, True, False),
+    "Scatter with Straight Lines and Markers": (True, True, False, False),
+    "Scatter with Straight Lines": (True, False, False, False),
+}
+
+
+def palette_colors(name: str) -> list[str]:
+    return PALETTES.get(name, PALETTES["okabe-ito"])
+
 
 @contextmanager
 def publication_style(style: StyleOptions) -> Iterator[None]:
     """Temporarily apply clean, journal-friendly rcParams."""
-    colors = PALETTES.get(style.palette, PALETTES["okabe-ito"])
     rc = {
         "font.size": style.font_size,
-        "axes.titlesize": style.font_size * 1.2,
+        "font.family": style.font_family,
+        "axes.titlesize": style.title_size or style.font_size * 1.2,
         "axes.labelsize": style.font_size,
         "xtick.labelsize": style.font_size * 0.9,
         "ytick.labelsize": style.font_size * 0.9,
@@ -44,7 +82,7 @@ def publication_style(style: StyleOptions) -> Iterator[None]:
         "axes.spines.top": False,
         "axes.spines.right": False,
         "axes.linewidth": 0.8,
-        "axes.prop_cycle": mpl.cycler(color=colors),
+        "axes.prop_cycle": mpl.cycler(color=palette_colors(style.palette)),
         "grid.color": "#d9d9d9",
         "grid.linewidth": 0.6,
         "xtick.direction": "out",
@@ -53,10 +91,14 @@ def publication_style(style: StyleOptions) -> Iterator[None]:
         "lines.markersize": style.marker_size,
         "svg.fonttype": "none",  # keep text editable in SVG
         "pdf.fonttype": 42,  # embed TrueType so journals accept the PDF
-        "savefig.bbox": "tight",
     }
     with mpl.rc_context(rc):
         yield
+
+
+# ---------------------------------------------------------------------------
+# Public entry points
+# ---------------------------------------------------------------------------
 
 
 def render(df: pd.DataFrame, spec: ChartSpec) -> Figure:
@@ -71,15 +113,44 @@ def export(df: pd.DataFrame, spec: ChartSpec, path: str, dpi: int | None = None)
     """Render ``spec`` and save it to ``path`` (format from the extension).
 
     Saving happens inside the style context so SVG/PDF font settings apply.
-    PNG defaults to 300 dpi; vector formats ignore dpi for everything but
-    embedded images.
+    PNG defaults to 300 dpi.
     """
     fig = render(df, spec)
     if dpi is None:
         dpi = 300 if str(path).lower().endswith(".png") else spec.style.dpi
     with publication_style(spec.style):
-        fig.savefig(path, dpi=dpi, bbox_inches="tight")
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor())
     return fig
+
+
+def render_png(df: pd.DataFrame, spec: ChartSpec, width_px: int, height_px: int,
+               dpi: int = 100) -> bytes:
+    """Render ``spec`` to PNG bytes of ``width_px`` x ``height_px``.
+
+    Fonts, lines and markers are scaled down for small sizes so thumbnails
+    look like miniatures of the full chart (as in Excel's Change Chart Type).
+    """
+    small = spec.copy()
+    scale = min(1.0, 1.4 * width_px / (small.style.figure_width_in * dpi))
+    s = small.style
+    s.font_size = max(3.5, s.font_size * scale)
+    if s.title_size:
+        s.title_size = max(4.0, s.title_size * scale)
+    s.line_width = max(0.6, s.line_width * scale)
+    s.marker_size = max(1.5, s.marker_size * scale)
+    for st in small.series.values():
+        if st.width:
+            st.width = max(0.6, st.width * scale)
+        if st.marker_size:
+            st.marker_size = max(1.5, st.marker_size * scale)
+    small.elements.data_labels = "none"  # unreadable at thumbnail size
+    for st in small.series.values():
+        st.trend_show_equation = st.trend_show_r2 = False
+    fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
+    draw(fig, df, small)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
+    return buf.getvalue()
 
 
 def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
@@ -91,14 +162,21 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     data = prepare(df, spec)
     with publication_style(spec.style):
         fig.clear()
+        fig.set_facecolor(spec.style.background)
+        fig.patch.set_gid("chart_area")
         ax = fig.add_subplot(111)
-        if spec.chart_family == "Line":
-            _draw_line(ax, data, spec)
+        ax.set_facecolor(spec.style.plot_background)
+        ax.patch.set_gid("plot_area")
+        if spec.chart_family in ("Line", "X Y (Scatter)"):
+            if spec.variant == "Stacked Area":
+                handles = _draw_area(ax, data, spec)
+            else:
+                handles = _draw_lines(ax, data, spec)
         elif spec.chart_family == "Bar/Column":
-            _draw_bar(ax, data, spec)
+            handles = _draw_bar(ax, data, spec)
         else:  # validate() already rejects this; keep a clear message anyway
             raise ValueError(f"{spec.chart_family} charts are not implemented yet.")
-        _decorate(ax, data, spec)
+        _decorate(ax, data, spec, handles)
         try:
             fig.tight_layout()
         except (ValueError, RuntimeError):
@@ -107,74 +185,182 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
 
 
 # ---------------------------------------------------------------------------
+# Series appearance
+# ---------------------------------------------------------------------------
+
+
+class _Look:
+    """Resolved (no more 'automatic') appearance of one series."""
+
+    def __init__(self, spec: ChartSpec, name: str, index: int) -> None:
+        st = spec.series.get(name) or SeriesStyle()
+        self.style = st
+        self.label = st.display_name or name
+        colors = palette_colors(spec.style.palette)
+        self.color = st.color or colors[index % len(colors)]
+        self.alpha = 1.0 - min(max(st.transparency, 0.0), 1.0)
+        self.width = st.width or spec.style.line_width
+        self.dash = DASH_STYLES.get(st.dash, "-")
+        self.cap = _CAPS.get(st.cap, "round")
+        self.join = st.join if st.join in ("round", "bevel", "miter") else "round"
+        self.fill = st.fill or self.color
+        self.marker_size = st.marker_size or spec.style.marker_size
+
+        line, markers, smooth, step = _LINE_VARIANTS.get(spec.variant, (True, False, False, False))
+        if st.line == "none":
+            line = False
+        elif st.line == "solid":
+            line = True
+        if st.marker == "none":
+            markers = False
+        elif st.marker == "built-in":
+            markers = True
+        self.line = line
+        self.step = step
+        self.smooth = smooth if st.smooth is None else bool(st.smooth)
+        if not markers:
+            self.marker = None
+        elif st.marker == "built-in":
+            self.marker = MARKER_SHAPES.get(st.marker_shape, "o")
+        elif spec.chart_family == "X Y (Scatter)":
+            self.marker = AUTO_MARKERS[index % len(AUTO_MARKERS)]
+        else:
+            self.marker = "o"
+        self.marker_fill = st.marker_fill or self.color
+        self.marker_edge = st.marker_edge or self.color
+
+    def line_kw(self) -> dict:
+        return dict(color=self.color, alpha=self.alpha, linewidth=self.width,
+                    linestyle=self.dash, solid_capstyle=self.cap, dash_capstyle=self.cap,
+                    solid_joinstyle=self.join, dash_joinstyle=self.join)
+
+    def marker_kw(self) -> dict:
+        return dict(marker=self.marker, markersize=self.marker_size,
+                    markerfacecolor=self.marker_fill, markeredgecolor=self.marker_edge,
+                    alpha=self.alpha)
+
+    def legend_handle(self) -> Line2D:
+        kw = self.line_kw() if self.line else {"linestyle": "none", "color": self.color}
+        if self.marker:
+            kw.update(self.marker_kw())
+        return Line2D([], [], label=self.label, **kw)
+
+
+def _visible_series(data: PlotData, spec: ChartSpec) -> list[tuple[int, str]]:
+    out = []
+    for i, name in enumerate(data.values.columns):
+        st = spec.series.get(name)
+        if st is None or st.visible:
+            out.append((i, name))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Families
 # ---------------------------------------------------------------------------
 
 
-def _draw_line(ax: Axes, data: PlotData, spec: ChartSpec) -> None:
-    values, errors = data.values, data.errors
+def _draw_lines(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """Line and X Y (Scatter) variants."""
+    values = data.values
     x = _x_positions(data)
-    variant = spec.variant
-
-    if variant == "Stacked Area":
-        filled = values.fillna(0.0)
-        ax.stackplot(x, filled.T.to_numpy(), labels=list(values.columns), alpha=0.85,
-                     linewidth=0.5, edgecolor="white")
-        _category_ticks(ax, data)
-        return
-
-    marker = "o" if variant == "Line with Markers" else None
-    for col in values.columns:
-        y = values[col].to_numpy(dtype=float)
-        if variant == "Step":
-            (line,) = ax.step(x, y, where="mid", label=col)
-        else:
-            (line,) = ax.plot(x, y, marker=marker, label=col)
-        if errors is not None and col in errors:
-            err = errors[col].to_numpy(dtype=float)
-            ax.fill_between(x, y - err, y + err, color=line.get_color(), alpha=0.18,
-                            linewidth=0, step="mid" if variant == "Step" else None)
+    handles = []
+    for i, name in _visible_series(data, spec):
+        look = _Look(spec, name, i)
+        y = values[name].to_numpy(dtype=float)
+        gid = f"series:{name}"
+        if look.line:
+            if look.smooth:
+                xs, ys = smooth_curve(x, y)
+                ax.plot(xs, ys, gid=gid, **look.line_kw())
+            else:
+                ok = np.isfinite(y)
+                ax.plot(x[ok], y[ok], gid=gid, drawstyle="steps-mid" if look.step else "default",
+                        **look.line_kw())
+        if look.marker:
+            ax.plot(x, y, linestyle="none", gid=gid, **look.marker_kw())
+        _draw_errors(ax, data, name, x, y, look, spec)
+        _draw_trendline(ax, x, y, name, look, spec)
+        _draw_point_labels(ax, x, y, look, spec)
+        handles.append(look.legend_handle())
     _category_ticks(ax, data)
+    return handles
 
 
-def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> None:
+def _draw_area(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    shown = _visible_series(data, spec)
+    if not shown:
+        return []
+    x = _x_positions(data)
+    looks = [_Look(spec, name, i) for i, name in shown]
+    filled = data.values[[n for _, n in shown]].fillna(0.0)
+    polys = ax.stackplot(x, filled.T.to_numpy(), colors=[lk.fill for lk in looks],
+                         linewidth=0.5, edgecolor="white")
+    handles = []
+    for poly, (_, name), lk in zip(polys, shown, looks):
+        poly.set_gid(f"series:{name}")
+        poly.set_alpha(lk.alpha * 0.85)
+        handles.append(Patch(facecolor=lk.fill, alpha=lk.alpha * 0.85, label=lk.label))
+    _category_ticks(ax, data)
+    return handles
+
+
+def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
     variant = spec.variant
-    horizontal = "Bar" in variant.split()[-1:]  # "... Bar" vs "... Column"
+    horizontal = variant.endswith("Bar")
     percent = variant.startswith("100%")
     stacked = "Stacked" in variant
+    el = spec.elements
 
     values = data.values
-    errors = data.errors
     if percent:
         values = percent_of_total(values.fillna(0.0))
-        errors = None  # errors are meaningless after normalising
-    n_cat, n_ser = values.shape
+    shown = _visible_series(data, spec)
+    n_cat, n_ser = len(values), max(len(shown), 1)
     pos = np.arange(n_cat)
     slot = max(0.05, min(spec.style.bar_width, 1.0))
-
     bar = ax.barh if horizontal else ax.bar
-    err_kw = {"ecolor": "#333333", "capsize": 2.5, "elinewidth": 0.8}
+    handles = []
 
-    if stacked:
-        base_pos = np.zeros(n_cat)
-        base_neg = np.zeros(n_cat)
-        for col in values.columns:
-            v = values[col].fillna(0.0).to_numpy(dtype=float)
+    base_pos = np.zeros(n_cat)
+    base_neg = np.zeros(n_cat)
+    width = slot if stacked else slot / n_ser
+    for j, (i, name) in enumerate(shown):
+        lk = _Look(spec, name, i)
+        v = values[name].to_numpy(dtype=float)
+        kw = dict(label=lk.label, color=lk.fill, alpha=lk.alpha, gid=f"series:{name}")
+        if lk.style.line == "solid":
+            kw.update(edgecolor=lk.color, linewidth=lk.width * 0.5)
+        else:
+            kw.update(edgecolor="white", linewidth=0.5)
+        if stacked:
+            v = np.nan_to_num(v)
             base = np.where(v >= 0, base_pos, base_neg)
-            kw = {"left": base} if horizontal else {"bottom": base}
-            bar(pos, v, slot, label=col, edgecolor="white", linewidth=0.5, **kw)
+            kw["left" if horizontal else "bottom"] = base
+            container = bar(pos, v, width, **kw)
             base_pos = base_pos + np.clip(v, 0, None)
             base_neg = base_neg + np.clip(v, None, 0)
-    else:
-        width = slot / max(n_ser, 1)
-        for i, col in enumerate(values.columns):
-            offset = (i - (n_ser - 1) / 2) * width
-            v = values[col].to_numpy(dtype=float)
-            err = None
-            if errors is not None and col in errors:
-                err = errors[col].to_numpy(dtype=float)
-            ekw = {"xerr" if horizontal else "yerr": err}
-            bar(pos + offset, v, width, label=col, error_kw=err_kw, **ekw)
+        else:
+            offset = (j - (n_ser - 1) / 2) * width
+            container = bar(pos + offset, v, width, **kw)
+            if data.errors_plus is not None and not percent and name in data.errors_plus:
+                err = np.vstack([data.errors_minus[name].to_numpy(dtype=float),
+                                 data.errors_plus[name].to_numpy(dtype=float)])
+                if horizontal:
+                    eb = ax.errorbar(v, pos + offset, xerr=err, fmt="none", ecolor="#333333",
+                                     elinewidth=0.8, capsize=3 if el.error_cap else 0)
+                else:
+                    eb = ax.errorbar(pos + offset, v, yerr=err, fmt="none", ecolor="#333333",
+                                     elinewidth=0.8, capsize=3 if el.error_cap else 0)
+                _tag(eb, f"errorbars:{name}")
+        for patch in container.patches:
+            patch.set_gid(f"series:{name}")
+        if el.data_labels != "none":
+            label_type = "center" if el.data_labels == "center" or stacked else "edge"
+            fmt = (lambda val: f"{val:.0f}%") if percent else _label_formatter(el.data_label_format)
+            ax.bar_label(container, labels=[fmt(val) if np.isfinite(val) else "" for val in v],
+                         label_type=label_type, padding=2, fontsize=spec.style.font_size * 0.8)
+        handles.append(Patch(facecolor=lk.fill, alpha=lk.alpha, label=lk.label))
 
     labels = [_fmt_tick(v) for v in values.index]
     if horizontal:
@@ -184,7 +370,7 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> None:
     else:
         ax.set_xticks(pos, labels)
         ax.axhline(0, color="#333333", linewidth=0.8)
-        if n_cat > 8 or max((len(l) for l in labels), default=0) > 8:
+        if n_cat > 8 or max((len(lb) for lb in labels), default=0) > 8:
             for lbl in ax.get_xticklabels():
                 lbl.set_rotation(35)
                 lbl.set_horizontalalignment("right")
@@ -192,6 +378,85 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> None:
         axis = ax.xaxis if horizontal else ax.yaxis
         axis.set_major_formatter(mpl.ticker.PercentFormatter(100))
         (ax.set_xlim if horizontal else ax.set_ylim)(0, 100)
+    return handles
+
+
+# ---------------------------------------------------------------------------
+# Per-series extras: error bars, trendlines, data labels
+# ---------------------------------------------------------------------------
+
+
+def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarray,
+                 look: _Look, spec: ChartSpec) -> None:
+    if data.errors_plus is None or name not in data.errors_plus:
+        return
+    plus = data.errors_plus[name].to_numpy(dtype=float)
+    minus = data.errors_minus[name].to_numpy(dtype=float)
+    if not np.isfinite(plus).any():
+        return
+    eb = ax.errorbar(x, y, yerr=np.vstack([minus, plus]), fmt="none", ecolor=look.color,
+                     alpha=look.alpha, elinewidth=max(0.6, look.width * 0.5),
+                     capsize=3 if spec.elements.error_cap else 0)
+    _tag(eb, f"errorbars:{name}")
+
+
+def _draw_trendline(ax: Axes, x: np.ndarray, y: np.ndarray, name: str, look: _Look,
+                    spec: ChartSpec) -> None:
+    st = look.style
+    kind = st.trendline if st.trendline is not None else spec.elements.trendline
+    if not kind or kind == "none":
+        return
+    tl = fit_trendline(x, y, kind, order=st.trend_order, period=st.trend_period)
+    if tl is None:
+        return
+    ax.plot(tl.x, tl.y, color=look.color, linewidth=max(0.8, look.width * 0.7),
+            linestyle=(0, (4, 2)), alpha=0.9, gid=f"trendline:{name}")
+    text = []
+    if st.trend_show_equation:
+        text.append(tl.equation)
+    if st.trend_show_r2 and tl.r2 is not None:
+        text.append(f"R² = {tl.r2:.4f}")
+    if text:
+        # Stack equation boxes in the plot's top-right corner, one per series.
+        n = sum(1 for t in ax.texts if t.get_gid() == "trend_eq")
+        ax.annotate("\n".join(text), xy=(0.98, 0.98), xycoords="axes fraction",
+                    xytext=(0, -n * spec.style.font_size * 2.4), textcoords="offset points",
+                    ha="right", va="top", color=look.color,
+                    fontsize=spec.style.font_size * 0.8, gid="trend_eq",
+                    bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none", alpha=0.8))
+
+
+_LABEL_OFFSETS = {"above": (0, 6, "center", "bottom"), "below": (0, -6, "center", "top"),
+                  "left": (-6, 0, "right", "center"), "right": (6, 0, "left", "center"),
+                  "center": (0, 0, "center", "center")}
+
+
+def _draw_point_labels(ax: Axes, x: np.ndarray, y: np.ndarray, look: _Look,
+                       spec: ChartSpec) -> None:
+    pos = spec.elements.data_labels
+    if pos == "none":
+        return
+    dx, dy, ha, va = _LABEL_OFFSETS.get(pos, _LABEL_OFFSETS["above"])
+    fmt = _label_formatter(spec.elements.data_label_format)
+    for xi, yi in zip(x, y):
+        if np.isfinite(yi):
+            ax.annotate(fmt(yi), (xi, yi), xytext=(dx, dy), textcoords="offset points",
+                        ha=ha, va=va, fontsize=spec.style.font_size * 0.8, color=look.color)
+
+
+def _label_formatter(fmt: str):
+    def f(v: float) -> str:
+        try:
+            return fmt.format(v)
+        except (ValueError, IndexError, KeyError):
+            return f"{v:.3g}"
+    return f
+
+
+def _tag(container, gid: str) -> None:
+    """Set ``gid`` on every artist of an errorbar container."""
+    for child in container.get_children():
+        child.set_gid(gid)
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +467,7 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> None:
 def _x_positions(data: PlotData) -> np.ndarray:
     if data.x_is_numeric:
         return data.values.index.to_numpy(dtype=float)
-    return np.arange(len(data.values.index))
+    return np.arange(len(data.values.index), dtype=float)
 
 
 def _category_ticks(ax: Axes, data: PlotData) -> None:
@@ -224,25 +489,177 @@ def _fmt_tick(v: object) -> str:
     return str(v)
 
 
-def _decorate(ax: Axes, data: PlotData, spec: ChartSpec) -> None:
-    s = spec.style
+_LEGEND_PLACES = {
+    "right": dict(loc="center left", bbox_to_anchor=(1.01, 0.5)),
+    "left": dict(loc="center right", bbox_to_anchor=(-0.14, 0.5)),
+    "top": dict(loc="lower center", bbox_to_anchor=(0.5, 1.01)),
+    "bottom": dict(loc="upper center"),
+    "best": dict(loc="best"),
+}
+
+
+def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
+    s, el = spec.style, spec.elements
     horizontal = spec.chart_family == "Bar/Column" and spec.variant.endswith("Bar")
+
+    # Axis titles
     y_default = spec.y[0] if len(spec.y) == 1 else ""
     agg = spec.transforms.get("aggregate", "none")
-    if y_default and agg not in ("none",):
+    if y_default and agg != "none":
         y_default = f"{y_default} ({agg})"
     if spec.variant.startswith("100%"):
         y_default = "Share of total"
-    xlabel = s.xlabel or data.x_label
-    ylabel = s.ylabel or y_default
-    if horizontal:
-        xlabel, ylabel = ylabel, xlabel
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel(ylabel)
-    if s.title:
-        ax.set_title(s.title, loc="left", fontweight="bold")
-    if s.grid:
-        ax.grid(True, axis="x" if horizontal else "y")
-        ax.set_axisbelow(True)
-    if s.legend and len(data.values.columns) > 1:
-        ax.legend(loc=s.legend_loc, title=spec.group or None)
+    cat_title = s.xlabel or data.x_label
+    val_title = s.ylabel or y_default
+    xlabel, ylabel = (val_title, cat_title) if horizontal else (cat_title, val_title)
+    if el.axis_title_x:
+        ax.set_xlabel(xlabel)
+        ax.xaxis.label.set_gid("axis_title_x")
+    if el.axis_title_y:
+        ax.set_ylabel(ylabel)
+        ax.yaxis.label.set_gid("axis_title_y")
+
+    # Chart title (a title placed above a top legend would collide, so pad it)
+    if el.chart_title and s.title:
+        loc = s.title_loc if s.title_loc in ("left", "right", "center") else "center"
+        pad = 6 + (s.font_size * 2.2 if el.legend == "top" and len(handles) > 1 else 0)
+        t = ax.set_title(s.title, loc=loc, pad=pad,
+                         fontweight="bold" if s.title_bold else "normal",
+                         fontsize=s.title_size or s.font_size * 1.2)
+        t.set_gid("title")
+
+    # Axes
+    _apply_axis(ax, ax.xaxis, spec.x_axis, el.axis_x, "x", numeric=data.x_is_numeric or horizontal)
+    _apply_axis(ax, ax.yaxis, spec.y_axis, el.axis_y, "y", numeric=not horizontal)
+
+    # Gridlines
+    if el.gridlines_minor_x or el.gridlines_minor_y:
+        ax.minorticks_on()
+        if not el.gridlines_minor_x:
+            ax.xaxis.set_minor_locator(mpl.ticker.NullLocator())
+        if not el.gridlines_minor_y:
+            ax.yaxis.set_minor_locator(mpl.ticker.NullLocator())
+    ax.grid(el.gridlines_major_x, which="major", axis="x")
+    ax.grid(el.gridlines_major_y, which="major", axis="y")
+    if el.gridlines_minor_x:
+        ax.grid(True, which="minor", axis="x", linewidth=0.4, color="#eeeeee")
+    if el.gridlines_minor_y:
+        ax.grid(True, which="minor", axis="y", linewidth=0.4, color="#eeeeee")
+    ax.set_axisbelow(True)
+
+    # Legend
+    if el.legend != "none" and s.legend and len(handles) > 1:
+        place = dict(_LEGEND_PLACES.get(el.legend, _LEGEND_PLACES["best"]))
+        if el.legend in ("top", "bottom"):
+            place["ncol"] = min(len(handles), 6)
+        if el.legend == "bottom":
+            # Sit just below the tick labels / axis title, whatever the figure size.
+            below = s.font_size * (2.4 + (1.6 if el.axis_title_x else 0.0))
+            place["bbox_to_anchor"] = (0.5, 0.0)
+            place["bbox_transform"] = mtransforms.offset_copy(
+                ax.transAxes, fig=ax.figure, y=-below, units="points")
+        leg = ax.legend(handles=handles, title=spec.group or None,
+                        fontsize=el.legend_font_size or s.font_size * 0.9, **place)
+        leg.set_gid("legend")
+
+
+def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) -> None:
+    if not visible:
+        axis.set_visible(False)
+        ax.spines["bottom" if which == "x" else "left"].set_visible(False)
+        return
+    if opts.tick_label_size:
+        ax.tick_params(axis=which, labelsize=opts.tick_label_size)
+    if not numeric:
+        return
+    if opts.log_scale:
+        (ax.set_xscale if which == "x" else ax.set_yscale)("log")
+    if opts.minimum is not None or opts.maximum is not None:
+        lo, hi = ax.get_xlim() if which == "x" else ax.get_ylim()
+        if axis.get_inverted():
+            lo, hi = hi, lo
+        lo = opts.minimum if opts.minimum is not None else lo
+        hi = opts.maximum if opts.maximum is not None else hi
+        (ax.set_xlim if which == "x" else ax.set_ylim)(lo, hi)
+    if opts.major_unit and opts.major_unit > 0 and not opts.log_scale:
+        axis.set_major_locator(mpl.ticker.MultipleLocator(opts.major_unit))
+    if opts.reverse:
+        axis.set_inverted(not axis.get_inverted())
+
+
+# ---------------------------------------------------------------------------
+# Click-to-select
+# ---------------------------------------------------------------------------
+
+
+class _Probe:
+    """Minimal MouseEvent stand-in for ``Artist.contains``."""
+
+    def __init__(self, fig: Figure, ax: Axes, x: float, y: float) -> None:
+        self.x, self.y = x, y
+        self.canvas = fig.canvas
+        self.inaxes = ax
+        self.name = "button_press_event"
+
+
+def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
+    """Return the gid of the chart element at display position (``x_px``, ``y_px``).
+
+    Display coordinates are matplotlib's (pixels, origin bottom-left). Falls
+    back to ``plot_area`` inside the axes and ``chart_area`` elsewhere.
+    """
+    if not fig.axes:
+        return "chart_area"
+    ax = fig.axes[0]
+    get = getattr(fig.canvas, "get_renderer", None)
+    renderer = get() if get else fig._get_renderer()  # noqa: SLF001
+
+    def inside(artist, pad: float = 3.0) -> bool:
+        try:
+            bb = artist.get_window_extent(renderer)
+        except Exception:  # noqa: BLE001 - some artists cannot report extents
+            return False
+        return (bb.x0 - pad <= x_px <= bb.x1 + pad) and (bb.y0 - pad <= y_px <= bb.y1 + pad)
+
+    leg = ax.get_legend()
+    if leg is not None and inside(leg):
+        return "legend"
+    for title in (ax.title, ax._left_title, ax._right_title):  # noqa: SLF001
+        if title.get_text() and inside(title):
+            return "title"
+    if ax.xaxis.label.get_text() and ax.xaxis.get_visible() and inside(ax.xaxis.label):
+        return "axis_title_x"
+    if ax.yaxis.label.get_text() and ax.yaxis.get_visible() and inside(ax.yaxis.label):
+        return "axis_title_y"
+
+    probe = _Probe(fig, ax, x_px, y_px)
+    for artist in reversed(ax.lines):  # topmost first
+        gid = artist.get_gid() or ""
+        if gid.startswith(("series:", "trendline:", "errorbars:")):
+            artist.set_pickradius(6)
+            try:
+                if artist.contains(probe)[0]:
+                    return gid
+            except Exception:  # noqa: BLE001
+                pass
+    for artist in reversed(ax.collections):
+        gid = artist.get_gid() or ""
+        if gid.startswith(("series:", "errorbars:")):
+            try:
+                if artist.contains(probe)[0]:
+                    return gid
+            except Exception:  # noqa: BLE001
+                pass
+    for patch in reversed(ax.patches):
+        gid = patch.get_gid() or ""
+        if gid.startswith("series:") and patch.contains_point((x_px, y_px)):
+            return gid
+
+    if ax.get_window_extent(renderer).contains(x_px, y_px):
+        return "plot_area"
+    for axis, gid in ((ax.xaxis, "x_axis"), (ax.yaxis, "y_axis")):
+        if axis.get_visible():
+            bb = axis.get_tightbbox(renderer)
+            if bb is not None and bb.contains(x_px, y_px):
+                return gid
+    return "chart_area"

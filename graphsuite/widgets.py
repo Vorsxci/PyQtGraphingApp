@@ -1,0 +1,118 @@
+"""Small reusable Qt widgets: collapsible sections and an Excel-like colour picker."""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPixmap
+from PyQt6.QtWidgets import (
+    QColorDialog,
+    QFormLayout,
+    QMenu,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+THEME_COLORS = [
+    "#000000", "#404040", "#7F7F7F", "#BFBFBF", "#FFFFFF",
+    "#0072B2", "#56B4E9", "#009E73", "#E69F00", "#D55E00",
+    "#CC79A7", "#F0E442", "#156082", "#E97132", "#196B24",
+    "#C00000", "#FF0000", "#FFC000", "#92D050", "#7030A0",
+]
+
+
+def swatch_icon(color: str | None, size: int = 14) -> QIcon:
+    pm = QPixmap(size, size)
+    if color:
+        pm.fill(QColor(color))
+    else:  # "automatic": white with a diagonal
+        pm.fill(QColor("#ffffff"))
+        from PyQt6.QtGui import QPainter, QPen
+
+        p = QPainter(pm)
+        p.setPen(QPen(QColor("#999999")))
+        p.drawRect(0, 0, size - 1, size - 1)
+        p.drawLine(0, size - 1, size - 1, 0)
+        p.end()
+    return QIcon(pm)
+
+
+class CollapsibleSection(QWidget):
+    """A titled section with a ▸/▾ toggle, like the groups in Excel's Format pane."""
+
+    def __init__(self, title: str, expanded: bool = True, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.toggle = QToolButton(text=title, checkable=True, checked=expanded)
+        self.toggle.setStyleSheet("QToolButton { border: none; font-weight: bold; }")
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.toggle.toggled.connect(self.set_expanded)
+
+        self.body = QWidget()
+        self.form = QFormLayout(self.body)
+        self.form.setContentsMargins(18, 2, 4, 8)
+        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.body.setVisible(expanded)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.toggle)
+        lay.addWidget(self.body)
+
+    def set_expanded(self, on: bool) -> None:
+        self.toggle.setChecked(on)
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.body.setVisible(on)
+
+    def add_row(self, label: str, widget: QWidget) -> None:
+        if label:
+            self.form.addRow(label, widget)
+        else:
+            self.form.addRow(widget)
+
+
+class ColorButton(QToolButton):
+    """Colour picker button: Automatic, theme swatches, or More Colors…"""
+
+    colorChanged = pyqtSignal(object)  # str | None
+
+    def __init__(self, color: str | None = None, allow_auto: bool = True,
+                 auto_color: str | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._color = color
+        self._auto_color = auto_color
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        menu = QMenu(self)
+        if allow_auto:
+            menu.addAction(swatch_icon(None), "Automatic", lambda: self.set_color(None, emit=True))
+            menu.addSeparator()
+        for c in THEME_COLORS:
+            menu.addAction(swatch_icon(c), c, lambda c=c: self.set_color(c, emit=True))
+        menu.addSeparator()
+        menu.addAction("More Colors…", self._more)
+        self.setMenu(menu)
+        self._refresh()
+
+    def color(self) -> str | None:
+        return self._color
+
+    def set_color(self, color: str | None, emit: bool = False) -> None:
+        self._color = color
+        self._refresh()
+        if emit:
+            self.colorChanged.emit(color)
+
+    def _more(self) -> None:
+        start = QColor(self._color or self._auto_color or "#000000")
+        c = QColorDialog.getColor(start, self, "Choose colour")
+        if c.isValid():
+            self.set_color(c.name(), emit=True)
+
+    def _refresh(self) -> None:
+        shown = self._color or self._auto_color
+        self.setIcon(swatch_icon(shown))
+        self.setText(self._color or "Automatic")

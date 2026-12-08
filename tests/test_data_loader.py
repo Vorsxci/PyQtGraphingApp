@@ -57,3 +57,15 @@ def test_example_files_load():
     from conftest import EXAMPLES
     for p in EXAMPLES.glob("*.csv"):
         assert isinstance(load_csv(p), pd.DataFrame)
+
+
+def test_guess_error_and_x_columns():
+    from graphsuite.data_loader import guess_error_column, guess_x_column, is_error_column
+    cols = ["S1", "S2", "S3", "Time", "S1 stdev", "S2_sd", "sem S3"]
+    assert guess_error_column(cols, "S1") == "S1 stdev"
+    assert guess_error_column(cols, "S2") == "S2_sd"
+    assert guess_error_column(cols, "S3") == "sem S3"
+    assert guess_error_column(cols, "Time") is None
+    assert is_error_column(cols, "S1 stdev") and not is_error_column(cols, "S1")
+    assert guess_x_column(pd.DataFrame(columns=cols)) == "Time"
+    assert guess_x_column(pd.DataFrame(columns=["a", "b"])) == "a"

@@ -8,10 +8,12 @@ from graphsuite.chart_spec import CHART_FAMILIES, ChartSpec
 
 
 @pytest.mark.parametrize("family,variant",
-                         [(f, v) for f in ("Line", "Bar/Column") for v in CHART_FAMILIES[f]])
+                         [(f, v) for f in CHART_FAMILIES for v in CHART_FAMILIES[f]])
 def test_every_variant_renders(wide_df, family, variant):
-    spec = ChartSpec(chart_family=family, variant=variant, x="month", y=["north", "south"])
-    fig = plotter.render(wide_df, spec)
+    x = "row" if family == "X Y (Scatter)" else "month"
+    df = wide_df.assign(row=range(1, len(wide_df) + 1))
+    spec = ChartSpec(chart_family=family, variant=variant, x=x, y=["north", "south"])
+    fig = plotter.render(df, spec)
     assert isinstance(fig, Figure)
     ax = fig.axes[0]
     assert ax.get_legend() is not None  # two series -> legend
@@ -42,17 +44,18 @@ def test_percent_stacked_tops_at_100(wide_df):
 
 
 def test_grouped_line_with_error_band(long_df):
-    spec = ChartSpec(x="t", y=["v"], group="cond",
-                     transforms={"aggregate": "mean", "error_bars": "std"})
+    spec = ChartSpec(x="t", y=["v"], group="cond", transforms={"aggregate": "mean"})
+    spec.elements.error_bars = "std_dev"
     ax = plotter.render(long_df, spec).axes[0]
-    assert len(ax.lines) == 2 and len(ax.collections) == 2  # two lines, two bands
+    assert len([ln for ln in ax.lines if (ln.get_gid() or "").startswith("series:")]) == 2
+    assert {c.get_gid() for c in ax.collections} == {"errorbars:a", "errorbars:b"}
 
 
 def test_style_applies_title_and_labels(wide_df):
     spec = ChartSpec(x="month", y=["north"])
     spec.style.title, spec.style.ylabel = "Sales", "Units"
     ax = plotter.render(wide_df, spec).axes[0]
-    assert ax.get_title(loc="left") == "Sales" and ax.get_ylabel() == "Units"
+    assert ax.get_title() == "Sales" and ax.get_ylabel() == "Units"
 
 
 def test_invalid_spec_raises(wide_df):
@@ -79,3 +82,104 @@ def test_plot_modules_do_not_import_qt():
     import graphsuite.data_loader  # noqa: F401
     import graphsuite.chart_spec  # noqa: F401
     assert {m for m in sys.modules if m.startswith("PyQt")} == qt_before
+
+
+@pytest.fixture
+def reps():
+    import pandas as pd
+    return pd.DataFrame({"Time": [10, 60, 120, 180, 240], "S1": [20.0, 77, 45, 72, 39],
+                         "S2": [14.0, 37, 88, 44, 23], "S1 stdev": [0.2, 0.1, 3.2, 1.5, 0.6],
+                         "S2 stdev": [3.2, 0.4, 9.1, 0.6, 0.3]})
+
+
+def test_scatter_smooth_with_custom_error_bars(reps):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Smooth Lines and Markers",
+                     x="Time", y=["S1", "S2"])
+    spec.elements.error_bars = "custom"
+    spec.series_style("S1").error_column = "S1 stdev"
+    spec.series_style("S2").error_column = "S2 stdev"
+    ax = plotter.render(reps, spec).axes[0]
+    smooth = [ln for ln in ax.lines if ln.get_gid() == "series:S1" and ln.get_linestyle() != "None"]
+    assert len(smooth) == 1 and len(smooth[0].get_xdata()) > 50  # interpolated curve
+    assert {c.get_gid() for c in ax.collections} == {"errorbars:S1", "errorbars:S2"}
+
+
+def test_scatter_needs_numeric_x(wide_df):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="month", y=["north"])
+    with pytest.raises(ValueError, match="numeric X"):
+        plotter.render(wide_df, spec)
+
+
+def test_series_style_overrides(reps):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Straight Lines",
+                     x="Time", y=["S1", "S2"])
+    st = spec.series_style("S1")
+    st.color, st.width, st.dash, st.transparency = "#ff0000", 3.0, "dash", 0.5
+    st.marker, st.marker_shape = "built-in", "square"
+    spec.series_style("S2").visible = False
+    ax = plotter.render(reps, spec).axes[0]
+    line = next(ln for ln in ax.lines if ln.get_gid() == "series:S1" and ln.get_linestyle() != "None")
+    assert line.get_color() == "#ff0000" and line.get_linewidth() == 3.0 and line.get_alpha() == 0.5
+    marks = next(ln for ln in ax.lines if ln.get_gid() == "series:S1" and ln.get_linestyle() == "None")
+    assert marks.get_marker() == "s"
+    assert not any(ln.get_gid() == "series:S2" for ln in ax.lines)
+
+
+def test_chart_elements(reps):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="Time", y=["S1", "S2"])
+    el = spec.elements
+    el.axis_title_x = False
+    el.legend = "none"
+    el.data_labels = "above"
+    el.gridlines_major_x = True
+    spec.style.title = "Hidden"
+    el.chart_title = False
+    spec.series_style("S1").trendline = "linear"
+    spec.series_style("S1").trend_show_r2 = True
+    ax = plotter.render(reps, spec).axes[0]
+    assert ax.get_xlabel() == "" and ax.get_legend() is None and ax.get_title() == ""
+    assert any(ln.get_gid() == "trendline:S1" for ln in ax.lines)
+    texts = [t.get_text() for t in ax.texts]
+    assert "77" in texts and any(t.startswith("R²") for t in texts)
+    assert any(g.get_visible() for g in ax.xaxis.get_gridlines())
+
+
+@pytest.mark.parametrize("pos", ["right", "top", "left", "bottom", "best"])
+def test_legend_positions(reps, pos):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="Time", y=["S1", "S2"])
+    spec.elements.legend = pos
+    assert plotter.render(reps, spec).axes[0].get_legend() is not None
+
+
+def test_axis_options(reps):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="Time", y=["S1"])
+    spec.y_axis.minimum, spec.y_axis.maximum = 0, 100
+    spec.x_axis.log_scale = True
+    spec.y_axis.reverse = True
+    ax = plotter.render(reps, spec).axes[0]
+    assert ax.get_ylim() == (100, 0) and ax.get_xscale() == "log"
+
+
+def test_hit_test_finds_elements(reps):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Straight Lines and Markers",
+                     x="Time", y=["S1", "S2"])
+    spec.style.title = "Title"
+    spec.elements.legend = "right"
+    fig = plotter.render(reps, spec)
+    fig.canvas.draw()
+    ax = fig.axes[0]
+    bb = ax.title.get_window_extent()
+    assert plotter.hit_test(fig, (bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2) == "title"
+    assert plotter.hit_test(fig, *ax.transData.transform((120, 88))) == "series:S2"
+    bb = ax.get_legend().get_window_extent()
+    assert plotter.hit_test(fig, (bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2) == "legend"
+    bb = ax.xaxis.label.get_window_extent()
+    assert plotter.hit_test(fig, (bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2) == "axis_title_x"
+    assert plotter.hit_test(fig, *ax.transAxes.transform((0.5, 0.97))) == "plot_area"
+    assert plotter.hit_test(fig, 2, 2) == "chart_area"
+
+
+def test_render_png_thumbnail(reps):
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="Time", y=["S1"])
+    png = plotter.render_png(reps, spec, 120, 80)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"

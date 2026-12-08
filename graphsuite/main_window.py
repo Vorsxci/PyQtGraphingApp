@@ -1,7 +1,16 @@
-"""Main application window: top bar, left inspector, centre canvas, status bar.
+"""Main application window.
 
-This is the only module (with :mod:`graphsuite.app`) that imports Qt. It
-builds a :class:`ChartSpec` from the widgets and hands it to the plotter.
+Layout (Excel-like):
+
+* Top bar: Open / Reload, **Change Chart Type…**, **Add Chart Element ▾**,
+  Format Pane toggle, Export.
+* Left: data mapping (dataset, X, Y series, group, aggregation).
+* Centre: matplotlib toolbar + canvas. Click any part of the chart to format it.
+* Right: the **Format** pane for the selected element.
+* Bottom: status bar (dataset summary, chart summary, render status).
+
+The window owns one :class:`ChartSpec` (``self.spec``); every control edits it
+and the Qt-free plotter draws it.
 """
 
 from __future__ import annotations
@@ -11,51 +20,70 @@ from pathlib import Path
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PyQt6.QtCore import QSettings, Qt, QTimer
-from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtGui import QAction, QActionGroup, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
+    QDockWidget,
     QFileDialog,
     QFormLayout,
     QGroupBox,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from . import plotter
-from .chart_spec import AGGREGATIONS, CHART_FAMILIES, ERROR_BARS, ChartSpec, StyleOptions
-from .data_loader import DatasetRegistry, numeric_columns, summarize
+from .chart_spec import AGGREGATIONS, DATA_LABEL_POSITIONS, ERROR_BAR_KINDS, ChartSpec
+from .chart_type_dialog import ChangeChartTypeDialog
+from .data_loader import (
+    DatasetRegistry,
+    guess_error_column,
+    guess_x_column,
+    is_error_column,
+    numeric_columns,
+    summarize,
+)
+from .format_pane import FormatPane
 
 NONE = "(none)"
 ROW_INDEX = "(row number)"
+
+ELEMENT_NAMES = {
+    "chart_area": "Chart Area", "plot_area": "Plot Area", "title": "Chart Title",
+    "axis_title_x": "Horizontal Axis Title", "axis_title_y": "Vertical Axis Title",
+    "x_axis": "Horizontal Axis", "y_axis": "Vertical Axis", "legend": "Legend",
+}
 
 
 class MainWindow(QMainWindow):
     def __init__(self, registry: DatasetRegistry | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Graph Suite")
-        self.resize(1280, 800)
+        self.resize(1440, 860)
         self.registry = registry or DatasetRegistry()
         self.settings = QSettings("GraphSuite", "GraphSuite")
+        self.spec = ChartSpec()
         self._updating = False  # suppress renders while repopulating widgets
+        self._pane_context: tuple | None = None
 
-        self._render_timer = QTimer(self, singleShot=True, interval=120)
+        self._render_timer = QTimer(self, singleShot=True, interval=150)
         self._render_timer.timeout.connect(self.render)
 
         self._build_canvas()
         self._build_inspector()
+        self._build_format_pane()
         self._build_top_bar()
         self._build_status_bar()
 
@@ -63,7 +91,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.inspector_scroll)
         splitter.addWidget(self.stage)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([320, 960])
+        splitter.setSizes([280, 900])
         self.setCentralWidget(splitter)
         self._show_placeholder()
 
@@ -74,6 +102,8 @@ class MainWindow(QMainWindow):
     def _build_canvas(self) -> None:
         self.figure = Figure(figsize=(6.4, 4.0), dpi=100)
         self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas.setToolTip("Click any part of the chart to format it")
+        self.canvas.mpl_connect("button_press_event", self._canvas_clicked)
         self.nav_toolbar = NavigationToolbar2QT(self.canvas, self)
         self.stage = QWidget()
         lay = QVBoxLayout(self.stage)
@@ -81,35 +111,54 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.nav_toolbar)
         lay.addWidget(self.canvas, 1)
 
+    def _build_format_pane(self) -> None:
+        self.format_pane = FormatPane()
+        self.format_pane.changed.connect(self.schedule_render)
+        self.format_dock = QDockWidget("Format", self)
+        self.format_dock.setObjectName("FormatDock")
+        self.format_dock.setWidget(self.format_pane)
+        self.format_dock.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea |
+                                         Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.format_dock)
+        self.resizeDocks([self.format_dock], [320], Qt.Orientation.Horizontal)
+
     def _build_top_bar(self) -> None:
         bar = QToolBar("Main")
+        bar.setObjectName("MainToolbar")
         bar.setMovable(False)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
 
         self.act_open = QAction("Open CSV…", self, shortcut=QKeySequence.StandardKey.Open)
         self.act_open.triggered.connect(self.open_files)
         self.act_reload = QAction("Reload", self, shortcut=QKeySequence("F5"))
         self.act_reload.triggered.connect(self.reload_current)
+        self.act_chart_type = QAction("Change Chart Type…", self, shortcut=QKeySequence("Ctrl+T"))
+        self.act_chart_type.triggered.connect(self.change_chart_type)
+        self.act_format = self.format_dock.toggleViewAction()
+        self.act_format.setText("Format Pane")
+        self.act_format.setShortcut(QKeySequence("Ctrl+1"))
         self.act_export = QAction("Export…", self, shortcut=QKeySequence("Ctrl+E"))
         self.act_export.triggered.connect(self.export_figure)
+
         bar.addAction(self.act_open)
         bar.addAction(self.act_reload)
         bar.addSeparator()
-
-        bar.addWidget(QLabel(" Chart: "))
-        self.family_combo = QComboBox()
-        self.family_combo.addItems(CHART_FAMILIES)
-        self.family_combo.currentTextChanged.connect(self._family_changed)
-        bar.addWidget(self.family_combo)
-        self.variant_combo = QComboBox()
-        self.variant_combo.setMinimumContentsLength(18)
-        self.variant_combo.currentTextChanged.connect(self.schedule_render)
-        bar.addWidget(self.variant_combo)
-        self._family_changed(self.family_combo.currentText())
+        bar.addAction(self.act_chart_type)
+        self.elements_button = QToolButton()
+        self.elements_button.setText("Add Chart Element")
+        self.elements_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.elements_menu = QMenu(self)
+        self.elements_menu.aboutToShow.connect(self._populate_elements_menu)
+        self.elements_button.setMenu(self.elements_menu)
+        bar.addWidget(self.elements_button)
+        bar.addAction(self.act_format)
+        self.chart_label = QLabel()
+        self.chart_label.setStyleSheet("color: #555; padding-left: 8px;")
+        bar.addWidget(self.chart_label)
         bar.addSeparator()
         bar.addAction(self.act_export)
 
-        # File menu with recent files
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.act_open)
         self.recent_menu = file_menu.addMenu("Open &Recent")
@@ -119,81 +168,49 @@ class MainWindow(QMainWindow):
         quit_act = QAction("Quit", self, shortcut=QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
+        chart_menu = self.menuBar().addMenu("&Chart")
+        chart_menu.addAction(self.act_chart_type)
+        chart_menu.addMenu(self.elements_menu).setText("Add Chart Element")
+        chart_menu.addAction(self.act_format)
         self._load_recent_from_settings()
+        self._update_chart_label()
 
     def _build_inspector(self) -> None:
         panel = QWidget()
         col = QVBoxLayout(panel)
 
-        # -- Data mapping
-        box = QGroupBox("Data Mapping")
+        box = QGroupBox("Data")
         form = QFormLayout(box)
         self.dataset_combo = QComboBox()
         self.dataset_combo.currentTextChanged.connect(self._dataset_changed)
         self.x_combo = QComboBox()
-        self.x_combo.currentTextChanged.connect(self.schedule_render)
+        self.x_combo.currentTextChanged.connect(self._mapping_changed)
         self.y_list = QListWidget()
         self.y_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.y_list.setMinimumHeight(110)
-        self.y_list.itemSelectionChanged.connect(self.schedule_render)
+        self.y_list.setMinimumHeight(130)
+        self.y_list.itemSelectionChanged.connect(self._mapping_changed)
         self.group_combo = QComboBox()
-        self.group_combo.currentTextChanged.connect(self.schedule_render)
+        self.group_combo.currentTextChanged.connect(self._mapping_changed)
         form.addRow("Dataset", self.dataset_combo)
-        form.addRow("X", self.x_combo)
-        form.addRow("Y (multi-select)", self.y_list)
+        form.addRow("X values", self.x_combo)
+        form.addRow("Series (Y)", self.y_list)
         form.addRow("Group by", self.group_combo)
+        hint = QLabel("Ctrl/Shift-click to pick several series.")
+        hint.setStyleSheet("color: #777;")
+        form.addRow(hint)
         col.addWidget(box)
 
-        # -- Transforms
-        box = QGroupBox("Transforms && Stats")
+        box = QGroupBox("Summarize")
         form = QFormLayout(box)
         self.agg_combo = QComboBox()
         self.agg_combo.addItems(AGGREGATIONS)
-        self.agg_combo.currentTextChanged.connect(self._agg_changed)
-        self.err_combo = QComboBox()
-        self.err_combo.addItems(ERROR_BARS)
-        self.err_combo.currentTextChanged.connect(self.schedule_render)
+        self.agg_combo.currentTextChanged.connect(self._mapping_changed)
         self.sort_check = QCheckBox("Sort by X")
-        self.sort_check.toggled.connect(self.schedule_render)
+        self.sort_check.toggled.connect(self._mapping_changed)
         form.addRow("Aggregate per X", self.agg_combo)
-        form.addRow("Error bars", self.err_combo)
         form.addRow(self.sort_check)
         col.addWidget(box)
-        self._agg_changed(self.agg_combo.currentText())
 
-        # -- Labels & style
-        defaults = StyleOptions()
-        box = QGroupBox("Labels && Style")
-        form = QFormLayout(box)
-        self.title_edit = QLineEdit()
-        self.xlabel_edit = QLineEdit()
-        self.ylabel_edit = QLineEdit()
-        for w, ph in ((self.title_edit, "No title"), (self.xlabel_edit, "Auto"),
-                      (self.ylabel_edit, "Auto")):
-            w.setPlaceholderText(ph)
-            w.textChanged.connect(self.schedule_render)
-        self.palette_combo = QComboBox()
-        self.palette_combo.addItems(plotter.PALETTES)
-        self.palette_combo.currentTextChanged.connect(self.schedule_render)
-        self.font_spin = self._spin(6, 24, defaults.font_size, 0.5)
-        self.lw_spin = self._spin(0.25, 6, defaults.line_width, 0.25)
-        self.legend_check = QCheckBox("Legend")
-        self.legend_check.setChecked(defaults.legend)
-        self.grid_check = QCheckBox("Grid")
-        self.grid_check.setChecked(defaults.grid)
-        for c in (self.legend_check, self.grid_check):
-            c.toggled.connect(self.schedule_render)
-        form.addRow("Title", self.title_edit)
-        form.addRow("X label", self.xlabel_edit)
-        form.addRow("Y label", self.ylabel_edit)
-        form.addRow("Palette", self.palette_combo)
-        form.addRow("Font size", self.font_spin)
-        form.addRow("Line width", self.lw_spin)
-        form.addRow(self.legend_check)
-        form.addRow(self.grid_check)
-        col.addWidget(box)
-
-        # -- Render control
         self.live_check = QCheckBox("Live update")
         self.live_check.setChecked(True)
         self.render_btn = QPushButton("Render")
@@ -205,24 +222,18 @@ class MainWindow(QMainWindow):
         self.inspector_scroll = QScrollArea()
         self.inspector_scroll.setWidgetResizable(True)
         self.inspector_scroll.setWidget(panel)
-        self.inspector_scroll.setMinimumWidth(260)
-
-    def _spin(self, lo: float, hi: float, val: float, step: float) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setRange(lo, hi)
-        s.setSingleStep(step)
-        s.setValue(val)
-        s.valueChanged.connect(self.schedule_render)
-        return s
+        self.inspector_scroll.setMinimumWidth(230)
 
     def _build_status_bar(self) -> None:
         sb = self.statusBar()
         self.data_label = QLabel("No dataset loaded")
         self.spec_label = QLabel("")
+        self.selection_label = QLabel("")
         self.render_label = QLabel("")
         sb.addWidget(self.data_label)
         sb.addWidget(QLabel(" | "))
         sb.addWidget(self.spec_label, 1)
+        sb.addPermanentWidget(self.selection_label)
         sb.addPermanentWidget(self.render_label)
 
     # ------------------------------------------------------------------
@@ -288,15 +299,23 @@ class MainWindow(QMainWindow):
             self.group_combo.setCurrentText(prev[2] if prev[2] in cols else NONE)
             wanted = set(prev[1])
         else:
-            # Sensible defaults: first column as X, remaining numeric columns as Y.
-            self.x_combo.setCurrentText(cols[0] if cols else ROW_INDEX)
-            wanted = set([c for c in nums if c != self.x_combo.currentText()][:6])
+            # Sensible defaults: a time/dose-like column (or the first) as X; other
+            # numeric columns as series, leaving out ones that look like error columns
+            # (e.g. "S1 stdev"), which are linked to their series for error bars.
+            x = guess_x_column(df) or ROW_INDEX
+            self.x_combo.setCurrentText(x)
+            wanted = set([c for c in nums if c != x and not is_error_column(cols, c)][:8])
+            for c in nums:
+                err = guess_error_column(cols, c)
+                if err:
+                    self.spec.series_style(c).error_column = err
         for i in range(self.y_list.count()):
             item = self.y_list.item(i)
             item.setSelected(item.text() in wanted)
         self._updating = False
 
         self.data_label.setText(f"{key}: {summarize(df)}")
+        self._mapping_changed()
         self.render()
 
     def _load_recent_from_settings(self) -> None:
@@ -315,55 +334,180 @@ class MainWindow(QMainWindow):
         self.recent_menu.setEnabled(bool(self.registry.recent_files))
 
     # ------------------------------------------------------------------
-    # Spec + rendering
+    # Spec editing
     # ------------------------------------------------------------------
-
-    def _family_changed(self, family: str) -> None:
-        self.variant_combo.blockSignals(True)
-        self.variant_combo.clear()
-        self.variant_combo.addItems(CHART_FAMILIES.get(family, []))
-        self.variant_combo.blockSignals(False)
-        self.schedule_render()
-
-    def _agg_changed(self, agg: str) -> None:
-        self.err_combo.setEnabled(agg not in ("none", "count"))
-        self.schedule_render()
 
     def _selected_y(self) -> list[str]:
         # Keep column order rather than click order.
         return [self.y_list.item(i).text() for i in range(self.y_list.count())
                 if self.y_list.item(i).isSelected()]
 
-    def current_spec(self) -> ChartSpec:
+    def _mapping_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        s = self.spec
         x = self.x_combo.currentText()
         group = self.group_combo.currentText()
         y = self._selected_y()
         if group not in ("", NONE) and len(y) > 1:
             y = y[:1]  # group-by plots one measure split by group
-        agg = self.agg_combo.currentText()
-        return ChartSpec(
-            chart_family=self.family_combo.currentText(),
-            variant=self.variant_combo.currentText(),
-            dataset_key=self.dataset_combo.currentText() or None,
-            x=None if x in ("", ROW_INDEX) else x,
-            y=y,
-            group=None if group in ("", NONE) else group,
-            transforms={
-                "aggregate": agg,
-                "error_bars": self.err_combo.currentText() if self.err_combo.isEnabled() else "none",
-                "sort_x": self.sort_check.isChecked(),
-            },
-            style=StyleOptions(
-                title=self.title_edit.text(),
-                xlabel=self.xlabel_edit.text(),
-                ylabel=self.ylabel_edit.text(),
-                legend=self.legend_check.isChecked(),
-                grid=self.grid_check.isChecked(),
-                font_size=self.font_spin.value(),
-                line_width=self.lw_spin.value(),
-                palette=self.palette_combo.currentText(),
-            ),
-        )
+        s.dataset_key = self.dataset_combo.currentText() or None
+        s.x = None if x in ("", ROW_INDEX) else x
+        s.y = y
+        s.group = None if group in ("", NONE) else group
+        s.transforms["aggregate"] = self.agg_combo.currentText()
+        s.transforms["sort_x"] = self.sort_check.isChecked()
+        self.schedule_render()
+
+    def current_spec(self) -> ChartSpec:
+        """The spec being edited (with the latest data mapping applied)."""
+        self._mapping_changed()
+        return self.spec
+
+    def change_chart_type(self) -> None:
+        key = self.dataset_combo.currentText()
+        df = self.registry.get(key) if key in self.registry else None
+        dlg = ChangeChartTypeDialog(df, self.current_spec(), self)
+        if dlg.exec():
+            self.set_chart_type(*dlg.selection())
+
+    def set_chart_type(self, family: str, variant: str) -> None:
+        self.spec.chart_family, self.spec.variant = family, variant
+        self._update_chart_label()
+        self.render()
+
+    def _update_chart_label(self) -> None:
+        self.chart_label.setText(f"{self.spec.chart_family} › {self.spec.variant}")
+
+    # -- Add Chart Element menu ---------------------------------------------
+
+    def _populate_elements_menu(self) -> None:
+        m = self.elements_menu
+        m.clear()
+        el, s = self.spec.elements, self.spec.style
+
+        def toggle(menu: QMenu, text: str, attr: str) -> None:
+            a = menu.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(getattr(el, attr))
+            a.toggled.connect(lambda on: self._set_element(attr, on))
+
+        def choice(menu: QMenu, options: list[tuple[str, object]], attr: str) -> None:
+            group = QActionGroup(menu)
+            for text, value in options:
+                a = menu.addAction(text)
+                a.setCheckable(True)
+                a.setChecked(getattr(el, attr) == value)
+                group.addAction(a)
+                a.triggered.connect(lambda _=False, v=value: self._set_element(attr, v))
+
+        sub = m.addMenu("Axes")
+        toggle(sub, "Primary Horizontal", "axis_x")
+        toggle(sub, "Primary Vertical", "axis_y")
+        sub = m.addMenu("Axis Titles")
+        toggle(sub, "Primary Horizontal", "axis_title_x")
+        toggle(sub, "Primary Vertical", "axis_title_y")
+        sub = m.addMenu("Chart Title")
+        group = QActionGroup(sub)
+        for text, on in (("None", False), ("Above Chart", True)):
+            a = sub.addAction(text)
+            a.setCheckable(True)
+            a.setChecked((el.chart_title and bool(s.title)) == on)
+            group.addAction(a)
+            a.triggered.connect(lambda _=False, on=on: self._set_chart_title(on))
+        sub.addSeparator()
+        sub.addAction("More Title Options…", lambda: self._open_format("title"))
+        sub = m.addMenu("Data Labels")
+        choice(sub, [(p.capitalize(), p) for p in DATA_LABEL_POSITIONS], "data_labels")
+        sub.addSeparator()
+        sub.addAction("More Data Label Options…", lambda: self._open_format("plot_area"))
+        sub = m.addMenu("Error Bars")
+        choice(sub, [(label, key) for key, label in ERROR_BAR_KINDS.items()], "error_bars")
+        sub.addSeparator()
+        sub.addAction("More Error Bar Options…", lambda: self._open_format(self._first_series("errorbars")))
+        sub = m.addMenu("Gridlines")
+        toggle(sub, "Primary Major Horizontal", "gridlines_major_y")
+        toggle(sub, "Primary Major Vertical", "gridlines_major_x")
+        toggle(sub, "Primary Minor Horizontal", "gridlines_minor_y")
+        toggle(sub, "Primary Minor Vertical", "gridlines_minor_x")
+        sub = m.addMenu("Legend")
+        choice(sub, [("None", "none"), ("Right", "right"), ("Top", "top"), ("Left", "left"),
+                     ("Bottom", "bottom"), ("Best fit (inside)", "best")], "legend")
+        sub = m.addMenu("Trendline")
+        group = QActionGroup(sub)
+        for key, label in (("none", "None"), ("linear", "Linear"), ("exponential", "Exponential"),
+                           ("logarithmic", "Logarithmic"), ("polynomial", "Polynomial"),
+                           ("power", "Power"), ("moving_average", "Moving Average")):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(el.trendline == key and not any(
+                st.trendline for st in self.spec.series.values()))
+            group.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self._set_trendline(k))
+        sub.addSeparator()
+        sub.addAction("More Trendline Options…", lambda: self._open_format(self._first_series("trendline")))
+
+    def _set_element(self, attr: str, value) -> None:
+        setattr(self.spec.elements, attr, value)
+        if attr == "error_bars" and value == "custom":
+            self._link_error_columns()
+        self.render()
+
+    def _set_chart_title(self, on: bool) -> None:
+        self.spec.elements.chart_title = on
+        if on and not self.spec.style.title:
+            self.spec.style.title = "Chart Title"
+        self.render()
+        if on:
+            self._open_format("title")
+
+    def _set_trendline(self, kind: str) -> None:
+        """Apply a trendline to every series (Excel asks which; we do all)."""
+        self.spec.elements.trendline = kind
+        for st in self.spec.series.values():
+            st.trendline = None
+        self.render()
+
+    def _link_error_columns(self) -> None:
+        key = self.dataset_combo.currentText()
+        if key not in self.registry:
+            return
+        cols = [str(c) for c in self.registry.get(key).columns]
+        missing = []
+        for y in self.spec.y:
+            st = self.spec.series_style(y)
+            if not st.error_column:
+                st.error_column = guess_error_column(cols, y)
+            if not st.error_column:
+                missing.append(y)
+        if missing:
+            self.render_label.setText("Pick error columns for: " + ", ".join(missing))
+            self._open_format(f"errorbars:{missing[0]}")
+
+    def _first_series(self, prefix: str) -> str:
+        names = self.format_pane.series_names
+        return f"{prefix}:{names[0]}" if names else "chart_area"
+
+    def _open_format(self, target: str) -> None:
+        self.format_dock.show()
+        self.format_pane.select(target)
+
+    def _canvas_clicked(self, event) -> None:
+        if self.nav_toolbar.mode or not self.figure.axes:  # zoom/pan active
+            return
+        target = plotter.hit_test(self.figure, event.x, event.y)
+        if target.startswith(("series:", "errorbars:", "trendline:")):
+            kind, name = target.split(":", 1)
+            nice = {"series": "Series", "errorbars": "Error Bars", "trendline": "Trendline"}[kind]
+            self.selection_label.setText(f'Selected: {nice} "{name}"')
+        else:
+            self.selection_label.setText("Selected: " + ELEMENT_NAMES.get(target, target))
+        if event.dblclick or self.format_dock.isVisible():
+            self._open_format(target)
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
 
     def schedule_render(self, *_args) -> None:
         if self._updating or not hasattr(self, "live_check"):
@@ -378,15 +522,21 @@ class MainWindow(QMainWindow):
         if key not in self.registry:
             self._show_placeholder()
             return
-        spec = self.current_spec()
+        spec = self.spec
+        df = self.registry.get(key)
         self.spec_label.setText(spec.summary())
+        self._update_chart_label()
         try:
-            data = plotter.draw(self.figure, self.registry.get(key), spec)
+            data = plotter.draw(self.figure, df, spec)
         except Exception as exc:  # noqa: BLE001 - surface any plotting problem
             self._show_message(str(exc))
             self.render_label.setText("⚠ " + str(exc).splitlines()[0])
             return
         self.canvas.draw_idle()
+        context = (id(spec), tuple(data.values.columns), tuple(map(str, df.columns)))
+        if context != self._pane_context:  # only rebuild the pane when its choices change
+            self._pane_context = context
+            self.format_pane.set_context(spec, list(data.values.columns), list(map(str, df.columns)))
         status = "Rendered"
         if data.dropped_rows:
             status += f" ({data.dropped_rows} rows with missing values skipped)"
@@ -397,6 +547,7 @@ class MainWindow(QMainWindow):
 
     def _show_message(self, text: str) -> None:
         self.figure.clear()
+        self.figure.set_facecolor("white")
         self.figure.text(0.5, 0.5, text, ha="center", va="center", color="#666666", wrap=True)
         self.canvas.draw_idle()
 
@@ -414,9 +565,8 @@ class MainWindow(QMainWindow):
             "PNG image (*.png);;SVG vector (*.svg);;PDF (*.pdf)")
         if not path:
             return
-        spec = self.current_spec()
         try:
-            plotter.export(self.registry.get(key), spec, path)
+            plotter.export(self.registry.get(key), self.current_spec(), path)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Export failed", str(exc))
             return

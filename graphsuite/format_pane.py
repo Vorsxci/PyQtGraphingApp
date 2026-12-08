@@ -1,0 +1,415 @@
+"""Excel-style "Format …" side pane.
+
+Pick (or click on the chart) an element — Chart Area, Plot Area, Chart Title,
+an axis, the Legend or a data series — and the pane shows collapsible
+sections of options for it. Every control writes straight into the
+:class:`ChartSpec` and emits :attr:`FormatPane.changed`.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QLabel,
+    QLineEdit,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import plotter
+from .chart_spec import (
+    CAP_STYLES,
+    DASH_STYLES,
+    DATA_LABEL_POSITIONS,
+    ERROR_BAR_KINDS,
+    ERROR_DIRECTIONS,
+    JOIN_STYLES,
+    LEGEND_POSITIONS,
+    MARKER_SHAPES,
+    TRENDLINE_KINDS,
+    ChartSpec,
+)
+from .widgets import CollapsibleSection, ColorButton
+
+FONTS = ["sans-serif", "serif", "Arial", "Helvetica", "Calibri", "Times New Roman",
+         "DejaVu Sans", "Liberation Sans"]
+
+FIXED_TARGETS = [
+    ("chart_area", "Chart Area"),
+    ("plot_area", "Plot Area"),
+    ("title", "Chart Title"),
+    ("x_axis", "Horizontal (X) Axis"),
+    ("y_axis", "Vertical (Y) Axis"),
+    ("legend", "Legend"),
+]
+
+# Click targets that map onto a pane target (+ the section to open).
+_ALIASES = {"axis_title_x": ("x_axis", "Axis Title"), "axis_title_y": ("y_axis", "Axis Title")}
+
+
+def _float_or_none(text: str) -> float | None:
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return None
+
+
+class FormatPane(QWidget):
+    changed = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.spec: ChartSpec | None = None
+        self.series_names: list[str] = []
+        self.columns: list[str] = []
+        self._building = False
+        self._open_section: str | None = None
+
+        self.title = QLabel("Format")
+        self.title.setStyleSheet("font-size: 15px; font-weight: bold;")
+        self.target_combo = QComboBox()
+        self.target_combo.currentIndexChanged.connect(self._target_changed)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.title)
+        lay.addWidget(self.target_combo)
+        lay.addWidget(self.scroll, 1)
+        self.setMinimumWidth(270)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def set_context(self, spec: ChartSpec, series_names: list[str], columns: list[str]) -> None:
+        """Point the pane at ``spec``; keep the current target when possible."""
+        current = self.current_target()
+        self.spec = spec
+        self.series_names = list(series_names)
+        self.columns = list(columns)
+        self._building = True
+        self.target_combo.clear()
+        for key, label in FIXED_TARGETS:
+            self.target_combo.addItem(label, key)
+        for name in self.series_names:
+            self.target_combo.addItem(f'Series "{name}"', f"series:{name}")
+        self._building = False
+        self.select(current or "chart_area", rebuild_always=True)
+
+    def current_target(self) -> str | None:
+        return self.target_combo.currentData()
+
+    def select(self, target: str, rebuild_always: bool = False) -> None:
+        """Show the options of ``target`` (a gid from :func:`plotter.hit_test`)."""
+        section = None
+        if target in _ALIASES:
+            target, section = _ALIASES[target]
+        elif target.startswith("errorbars:"):
+            target, section = "series:" + target.split(":", 1)[1], "Error Bars"
+        elif target.startswith("trendline:"):
+            target, section = "series:" + target.split(":", 1)[1], "Trendline"
+        idx = self.target_combo.findData(target)
+        if idx < 0:
+            idx = 0
+        self._open_section = section
+        if idx != self.target_combo.currentIndex():
+            self.target_combo.setCurrentIndex(idx)  # triggers rebuild
+        elif rebuild_always or section:
+            self._rebuild()
+
+    # ------------------------------------------------------------------
+    # Building
+    # ------------------------------------------------------------------
+
+    def _target_changed(self, _index: int) -> None:
+        if not self._building:
+            self._rebuild()
+
+    def _rebuild(self) -> None:
+        target = self.current_target()
+        holder = QWidget()
+        self._lay = QVBoxLayout(holder)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._sections: dict[str, CollapsibleSection] = {}
+        if self.spec is None or target is None:
+            self._lay.addWidget(QLabel("Open a CSV file to format its chart."))
+        elif target == "chart_area":
+            self.title.setText("Format Chart Area")
+            self._build_chart_area()
+        elif target == "plot_area":
+            self.title.setText("Format Plot Area")
+            self._build_plot_area()
+        elif target == "title":
+            self.title.setText("Format Chart Title")
+            self._build_title()
+        elif target in ("x_axis", "y_axis"):
+            self.title.setText("Format Axis")
+            self._build_axis(target[0])
+        elif target == "legend":
+            self.title.setText("Format Legend")
+            self._build_legend()
+        elif target.startswith("series:"):
+            self.title.setText("Format Data Series")
+            self._build_series(target.split(":", 1)[1])
+        self._lay.addStretch(1)
+        if self._open_section and self._open_section in self._sections:
+            for name, sec in self._sections.items():
+                sec.set_expanded(name == self._open_section or name == "Series Options")
+        self._open_section = None
+        old = self.scroll.takeWidget()
+        if old is not None:
+            old.deleteLater()
+        self.scroll.setWidget(holder)
+
+    def _section(self, title: str, expanded: bool = True) -> CollapsibleSection:
+        sec = CollapsibleSection(title, expanded)
+        self._sections[title] = sec
+        self._lay.addWidget(sec)
+        return sec
+
+    # -- control factories (each binds a getter/setter on the spec) -----------
+
+    def _emit(self) -> None:
+        self.changed.emit()
+
+    def _check(self, sec, label: str, get: Callable[[], bool], set_: Callable[[bool], Any]) -> QCheckBox:
+        w = QCheckBox(label)
+        w.setChecked(bool(get()))
+        w.toggled.connect(lambda v: (set_(v), self._emit()))
+        sec.add_row("", w)
+        return w
+
+    def _combo(self, sec, label: str, options: dict[str, str] | list[str],
+               get: Callable[[], Any], set_: Callable[[Any], Any]) -> QComboBox:
+        w = QComboBox()
+        items = options.items() if isinstance(options, dict) else [(o, o.capitalize()) for o in options]
+        for key, text in items:
+            w.addItem(text, key)
+        idx = w.findData(get())
+        w.setCurrentIndex(max(idx, 0))
+        w.currentIndexChanged.connect(lambda _i: (set_(w.currentData()), self._emit()))
+        sec.add_row(label, w)
+        return w
+
+    def _spin(self, sec, label: str, lo: float, hi: float, step: float,
+              get: Callable[[], float], set_: Callable[[float], Any], suffix: str = "",
+              decimals: int = 2) -> QDoubleSpinBox:
+        w = QDoubleSpinBox()
+        w.setRange(lo, hi)
+        w.setSingleStep(step)
+        w.setDecimals(decimals)
+        w.setSuffix(suffix)
+        w.setValue(float(get()))
+        w.valueChanged.connect(lambda v: (set_(v), self._emit()))
+        sec.add_row(label, w)
+        return w
+
+    def _int_spin(self, sec, label: str, lo: int, hi: int, get, set_) -> QSpinBox:
+        w = QSpinBox()
+        w.setRange(lo, hi)
+        w.setValue(int(get()))
+        w.valueChanged.connect(lambda v: (set_(v), self._emit()))
+        sec.add_row(label, w)
+        return w
+
+    def _text(self, sec, label: str, get: Callable[[], str], set_: Callable[[str], Any],
+              placeholder: str = "") -> QLineEdit:
+        w = QLineEdit(get() or "")
+        w.setPlaceholderText(placeholder)
+        w.textChanged.connect(lambda v: (set_(v), self._emit()))
+        sec.add_row(label, w)
+        return w
+
+    def _optional_float(self, sec, label: str, get: Callable[[], float | None],
+                        set_: Callable[[float | None], Any]) -> QLineEdit:
+        """Number field where empty means 'Auto' (like Excel's axis bounds)."""
+        v = get()
+        w = QLineEdit("" if v is None else f"{v:g}")
+        w.setPlaceholderText("Auto")
+        w.editingFinished.connect(lambda: (set_(_float_or_none(w.text())), self._emit()))
+        sec.add_row(label, w)
+        return w
+
+    def _color(self, sec, label: str, get: Callable[[], str | None],
+               set_: Callable[[str | None], Any], auto_color: str | None = None,
+               allow_auto: bool = True) -> ColorButton:
+        w = ColorButton(get(), allow_auto=allow_auto, auto_color=auto_color)
+        w.colorChanged.connect(lambda c: (set_(c), self._emit()))
+        sec.add_row(label, w)
+        return w
+
+    # ------------------------------------------------------------------
+    # Targets
+    # ------------------------------------------------------------------
+
+    def _build_chart_area(self) -> None:
+        s = self.spec.style
+        sec = self._section("Fill")
+        self._color(sec, "Background", lambda: s.background,
+                    lambda c: setattr(s, "background", c or "#ffffff"), allow_auto=False)
+        sec = self._section("Text")
+        self._combo(sec, "Font", {f: f for f in FONTS}, lambda: s.font_family,
+                    lambda v: setattr(s, "font_family", v))
+        self._spin(sec, "Size", 5, 36, 0.5, lambda: s.font_size,
+                   lambda v: setattr(s, "font_size", v), " pt", 1)
+        sec = self._section("Series Colors")
+        self._combo(sec, "Palette", {p: p for p in plotter.PALETTES}, lambda: s.palette,
+                    lambda v: setattr(s, "palette", v))
+        self._spin(sec, "Default line width", 0.25, 8, 0.25, lambda: s.line_width,
+                   lambda v: setattr(s, "line_width", v), " pt")
+        self._spin(sec, "Default marker size", 1, 20, 0.5, lambda: s.marker_size,
+                   lambda v: setattr(s, "marker_size", v), " pt")
+        self._spin(sec, "Bar width", 0.1, 1.0, 0.05, lambda: s.bar_width,
+                   lambda v: setattr(s, "bar_width", v))
+        sec = self._section("Size (export)", expanded=False)
+        self._spin(sec, "Width", 1, 20, 0.1, lambda: s.figure_width_in,
+                   lambda v: setattr(s, "figure_width_in", v), " in")
+        self._spin(sec, "Height", 1, 20, 0.1, lambda: s.figure_height_in,
+                   lambda v: setattr(s, "figure_height_in", v), " in")
+        self._int_spin(sec, "DPI (SVG/PDF images)", 50, 1200, lambda: s.dpi,
+                       lambda v: setattr(s, "dpi", v))
+
+    def _build_plot_area(self) -> None:
+        s, el = self.spec.style, self.spec.elements
+        sec = self._section("Fill")
+        self._color(sec, "Background", lambda: s.plot_background,
+                    lambda c: setattr(s, "plot_background", c or "#ffffff"), allow_auto=False)
+        sec = self._section("Gridlines")
+        self._check(sec, "Major horizontal", lambda: el.gridlines_major_y,
+                    lambda v: setattr(el, "gridlines_major_y", v))
+        self._check(sec, "Major vertical", lambda: el.gridlines_major_x,
+                    lambda v: setattr(el, "gridlines_major_x", v))
+        self._check(sec, "Minor horizontal", lambda: el.gridlines_minor_y,
+                    lambda v: setattr(el, "gridlines_minor_y", v))
+        self._check(sec, "Minor vertical", lambda: el.gridlines_minor_x,
+                    lambda v: setattr(el, "gridlines_minor_x", v))
+        sec = self._section("Data Labels")
+        self._combo(sec, "Position", DATA_LABEL_POSITIONS, lambda: el.data_labels,
+                    lambda v: setattr(el, "data_labels", v))
+        self._text(sec, "Number format", lambda: el.data_label_format,
+                   lambda v: setattr(el, "data_label_format", v or "{:.3g}"), "{:.3g}")
+
+    def _build_title(self) -> None:
+        s, el = self.spec.style, self.spec.elements
+        sec = self._section("Title Options")
+        self._check(sec, "Show chart title", lambda: el.chart_title,
+                    lambda v: setattr(el, "chart_title", v))
+        self._text(sec, "Text", lambda: s.title, lambda v: setattr(s, "title", v), "Chart Title")
+        self._combo(sec, "Alignment", ["center", "left", "right"], lambda: s.title_loc,
+                    lambda v: setattr(s, "title_loc", v))
+        sec = self._section("Text")
+        self._spin(sec, "Size", 0, 48, 0.5, lambda: s.title_size or 0,
+                   lambda v: setattr(s, "title_size", v or None), " pt", 1).setSpecialValueText("Auto")
+        self._check(sec, "Bold", lambda: s.title_bold, lambda v: setattr(s, "title_bold", v))
+
+    def _build_axis(self, which: str) -> None:
+        opts = self.spec.x_axis if which == "x" else self.spec.y_axis
+        el, s = self.spec.elements, self.spec.style
+        sec = self._section("Axis Options")
+        self._check(sec, "Show axis", lambda: getattr(el, f"axis_{which}"),
+                    lambda v: setattr(el, f"axis_{which}", v))
+        self._optional_float(sec, "Minimum", lambda: opts.minimum, lambda v: setattr(opts, "minimum", v))
+        self._optional_float(sec, "Maximum", lambda: opts.maximum, lambda v: setattr(opts, "maximum", v))
+        self._optional_float(sec, "Major unit", lambda: opts.major_unit,
+                             lambda v: setattr(opts, "major_unit", v))
+        self._check(sec, "Logarithmic scale", lambda: opts.log_scale,
+                    lambda v: setattr(opts, "log_scale", v))
+        self._check(sec, "Values in reverse order", lambda: opts.reverse,
+                    lambda v: setattr(opts, "reverse", v))
+        sec = self._section("Axis Title")
+        self._check(sec, "Show axis title", lambda: getattr(el, f"axis_title_{which}"),
+                    lambda v: setattr(el, f"axis_title_{which}", v))
+        attr = "xlabel" if which == "x" else "ylabel"
+        self._text(sec, "Text", lambda: getattr(s, attr), lambda v: setattr(s, attr, v), "Automatic")
+        sec = self._section("Labels")
+        self._spin(sec, "Tick label size", 0, 36, 0.5, lambda: opts.tick_label_size or 0,
+                   lambda v: setattr(opts, "tick_label_size", v or None), " pt",
+                   1).setSpecialValueText("Auto")
+
+    def _build_legend(self) -> None:
+        el = self.spec.elements
+        sec = self._section("Legend Options")
+        self._combo(sec, "Position", LEGEND_POSITIONS, lambda: el.legend,
+                    lambda v: setattr(el, "legend", v))
+        self._spin(sec, "Font size", 0, 36, 0.5, lambda: el.legend_font_size or 0,
+                   lambda v: setattr(el, "legend_font_size", v or None), " pt",
+                   1).setSpecialValueText("Auto")
+
+    def _build_series(self, name: str) -> None:
+        spec = self.spec
+        st = spec.series_style(name)
+        el = spec.elements
+        idx = self.series_names.index(name) if name in self.series_names else 0
+        auto_color = plotter.palette_colors(spec.style.palette)[idx % len(plotter.palette_colors(spec.style.palette))]
+
+        sec = self._section("Series Options")
+        self._text(sec, "Name", lambda: st.display_name or "",
+                   lambda v: setattr(st, "display_name", v or None), name)
+        self._check(sec, "Visible", lambda: st.visible, lambda v: setattr(st, "visible", v))
+
+        sec = self._section("Line")
+        self._combo(sec, "Line", {"automatic": "Automatic", "solid": "Solid line", "none": "No line"},
+                    lambda: st.line, lambda v: setattr(st, "line", v))
+        self._color(sec, "Color", lambda: st.color, lambda c: setattr(st, "color", c), auto_color)
+        self._spin(sec, "Transparency", 0, 100, 5, lambda: st.transparency * 100,
+                   lambda v: setattr(st, "transparency", v / 100), " %", 0)
+        self._spin(sec, "Width", 0, 12, 0.25, lambda: st.width or 0,
+                   lambda v: setattr(st, "width", v or None), " pt").setSpecialValueText("Auto")
+        self._combo(sec, "Dash type", {k: k.capitalize() for k in DASH_STYLES}, lambda: st.dash,
+                    lambda v: setattr(st, "dash", v))
+        self._combo(sec, "Cap type", CAP_STYLES, lambda: st.cap, lambda v: setattr(st, "cap", v))
+        self._combo(sec, "Join type", JOIN_STYLES, lambda: st.join, lambda v: setattr(st, "join", v))
+        self._combo(sec, "Smoothed line", {"auto": "From chart type", "on": "On", "off": "Off"},
+                    lambda: "auto" if st.smooth is None else ("on" if st.smooth else "off"),
+                    lambda v: setattr(st, "smooth", None if v == "auto" else v == "on"))
+
+        sec = self._section("Marker", expanded=False)
+        self._combo(sec, "Marker", {"automatic": "Automatic", "none": "None", "built-in": "Built-in"},
+                    lambda: st.marker, lambda v: setattr(st, "marker", v))
+        self._combo(sec, "Type", {k: k.capitalize() for k in MARKER_SHAPES}, lambda: st.marker_shape,
+                    lambda v: (setattr(st, "marker_shape", v), setattr(st, "marker", "built-in")))
+        self._spin(sec, "Size", 0, 30, 0.5, lambda: st.marker_size or 0,
+                   lambda v: setattr(st, "marker_size", v or None), " pt").setSpecialValueText("Auto")
+        self._color(sec, "Fill", lambda: st.marker_fill, lambda c: setattr(st, "marker_fill", c),
+                    st.color or auto_color)
+        self._color(sec, "Border", lambda: st.marker_edge, lambda c: setattr(st, "marker_edge", c),
+                    st.color or auto_color)
+
+        sec = self._section("Fill (bars and areas)", expanded=False)
+        self._color(sec, "Fill color", lambda: st.fill, lambda c: setattr(st, "fill", c),
+                    st.color or auto_color)
+
+        sec = self._section("Error Bars", expanded=False)
+        sec.add_row("", QLabel("Type, direction and caps apply to all series."))
+        self._combo(sec, "Type", ERROR_BAR_KINDS, lambda: el.error_bars,
+                    lambda v: setattr(el, "error_bars", v))
+        self._combo(sec, "Direction", ERROR_DIRECTIONS, lambda: el.error_direction,
+                    lambda v: setattr(el, "error_direction", v))
+        self._check(sec, "End caps", lambda: el.error_cap, lambda v: setattr(el, "error_cap", v))
+        self._optional_float(sec, "Amount (%, value or n×SD)", lambda: el.error_amount,
+                             lambda v: setattr(el, "error_amount", v))
+        cols = {"": "(none)"} | {c: c for c in self.columns}
+        self._combo(sec, "Custom error column", cols, lambda: st.error_column or "",
+                    lambda v: setattr(st, "error_column", v or None))
+
+        sec = self._section("Trendline", expanded=False)
+        kinds = {"chart": "Same as chart"} | TRENDLINE_KINDS
+        self._combo(sec, "Type", kinds, lambda: st.trendline or "chart",
+                    lambda v: setattr(st, "trendline", None if v == "chart" else v))
+        self._int_spin(sec, "Polynomial order", 2, 6, lambda: st.trend_order,
+                       lambda v: setattr(st, "trend_order", v))
+        self._int_spin(sec, "Moving average period", 2, 50, lambda: st.trend_period,
+                       lambda v: setattr(st, "trend_period", v))
+        self._check(sec, "Display equation on chart", lambda: st.trend_show_equation,
+                    lambda v: setattr(st, "trend_show_equation", v))
+        self._check(sec, "Display R-squared on chart", lambda: st.trend_show_r2,
+                    lambda v: setattr(st, "trend_show_r2", v))
