@@ -52,8 +52,17 @@ class _Edit(QTextEdit):
         super().keyPressEvent(event)
 
 
+_CURSORS = {
+    "n": Qt.CursorShape.SizeVerCursor, "s": Qt.CursorShape.SizeVerCursor,
+    "e": Qt.CursorShape.SizeHorCursor, "w": Qt.CursorShape.SizeHorCursor,
+    "nw": Qt.CursorShape.SizeFDiagCursor, "se": Qt.CursorShape.SizeFDiagCursor,
+    "ne": Qt.CursorShape.SizeBDiagCursor, "sw": Qt.CursorShape.SizeBDiagCursor,
+    "move": Qt.CursorShape.SizeAllCursor,
+}
+
+
 class TextBoxEditor(QWidget):
-    """Floating, movable, width-resizable text box (child of the canvas)."""
+    """Floating text box (child of the canvas): type live, drag to move, 8 resize handles."""
 
     finished = pyqtSignal()
 
@@ -68,13 +77,16 @@ class TextBoxEditor(QWidget):
         self.edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.edit.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         self.edit.document().setDocumentMargin(0)
-        self.edit.setStyleSheet("QTextEdit { background: rgba(255, 255, 255, 215); }")
+        # Opaque background: a translucent child over the matplotlib canvas does not
+        # always repaint on Windows while typing.
+        self.edit.setStyleSheet("QTextEdit { background: white; }")
         self.edit.textChanged.connect(self._fit_height)
         self.edit.finished.connect(self.finished.emit)
-        self._drag: str | None = None  # "move" | "left" | "right"
+        self._drag: str | None = None  # "move" or a handle: n, ne, e, se, s, sw, w, nw
         self._press_pos = QPoint()
         self._press_geom = QRect()
         self._text_width = 160
+        self._box_height: int | None = None  # set by dragging a top/bottom/corner handle
 
     # -- setup ------------------------------------------------------------
 
@@ -84,11 +96,15 @@ class TextBoxEditor(QWidget):
         font.setPixelSize(max(6, round(font_px)))
         font.setBold(bold)
         self.edit.setFont(font)
-        self.edit.setTextColor(QColor(color))
         self.edit.setPlainText(text)
+        self.edit.setTextColor(QColor(color))
+        pal = self.edit.palette()
+        pal.setColor(pal.ColorRole.Text, QColor(color))
+        self.edit.setPalette(pal)
         self._fit_height()
 
-    def place(self, text_left: int, text_top: int, text_width: int | None) -> None:
+    def place(self, text_left: int, text_top: int, text_width: int | None,
+              box_height: int | None = None) -> None:
         """Position so the text area's top-left is at the given canvas point."""
         if text_width is None:  # new box: width that fits the text, at least 160 px
             fm = self.edit.fontMetrics()
@@ -96,6 +112,7 @@ class TextBoxEditor(QWidget):
                            (self.edit.toPlainText() or " ").split("\n")), default=0)
             text_width = max(160, longest + 12)
         self._text_width = max(MIN_WIDTH, int(text_width))
+        self._box_height = box_height
         self.move(text_left - BORDER, text_top - BORDER)
         self._fit_height()
 
@@ -107,57 +124,89 @@ class TextBoxEditor(QWidget):
         return QRect(self.x() + BORDER, self.y() + BORDER, self._text_width,
                      self.height() - 2 * BORDER)
 
+    def user_height(self) -> int | None:
+        """Height the user dragged the box to, if taller than its text."""
+        if self._box_height is None or self._box_height <= self._content_height():
+            return None
+        return self._box_height
+
     def start(self) -> None:
+        """Show and take keyboard focus (call after the click that created it is over)."""
         self.show()
         self.raise_()
-        self.edit.setFocus()
+        self.activateWindow()
+        self.edit.setFocus(Qt.FocusReason.MouseFocusReason)
         cursor = self.edit.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         self.edit.setTextCursor(cursor)
+        self.edit.ensureCursorVisible()
 
     # -- geometry -----------------------------------------------------------
 
-    def _fit_height(self) -> None:
+    def _content_height(self) -> int:
         doc = self.edit.document()
         doc.setTextWidth(self._text_width)
         line = self.edit.fontMetrics().lineSpacing()
-        h = max(int(doc.size().height()) + 2, line + 2)
+        return max(int(doc.size().height()) + 2, line + 2)
+
+    def _fit_height(self) -> None:
+        h = max(self._content_height(), self._box_height or 0)
         self.edit.setGeometry(BORDER, BORDER, self._text_width, h)
         self.resize(self._text_width + 2 * BORDER, h + 2 * BORDER)
+        self.edit.viewport().update()
         self.update()
 
+    def _handles(self) -> dict[str, QPoint]:
+        r = self._frame_rect()
+        cx, cy = r.center().x(), r.center().y()
+        return {"nw": QPoint(r.left(), r.top()), "n": QPoint(cx, r.top()),
+                "ne": QPoint(r.right(), r.top()), "e": QPoint(r.right(), cy),
+                "se": QPoint(r.right(), r.bottom()), "s": QPoint(cx, r.bottom()),
+                "sw": QPoint(r.left(), r.bottom()), "w": QPoint(r.left(), cy)}
+
+    def _frame_rect(self) -> QRect:
+        return self.rect().adjusted(BORDER // 2, BORDER // 2, -BORDER // 2 - 1, -BORDER // 2 - 1)
+
     def _zone(self, pos: QPoint) -> str | None:
+        grab = HANDLE // 2 + 3
+        for name, c in self._handles().items():
+            if abs(pos.x() - c.x()) <= grab and abs(pos.y() - c.y()) <= grab:
+                return name
         w, h = self.width(), self.height()
-        near_left = pos.x() <= BORDER
-        near_right = pos.x() >= w - BORDER
-        if near_left:
-            return "left"
-        if near_right:
-            return "right"
-        if pos.y() <= BORDER or pos.y() >= h - BORDER:
+        if pos.x() <= BORDER or pos.x() >= w - BORDER or pos.y() <= BORDER or pos.y() >= h - BORDER:
             return "move"
         return None
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        pos = event.position().toPoint()
         if self._drag:
             delta = event.globalPosition().toPoint() - self._press_pos
-            g = QRect(self._press_geom)
-            if self._drag == "move":
-                self.move(g.topLeft() + delta)
-            elif self._drag == "right":
-                self._text_width = max(MIN_WIDTH, g.width() - 2 * BORDER + delta.x())
-                self._fit_height()
-            elif self._drag == "left":
-                new_w = max(MIN_WIDTH, g.width() - 2 * BORDER - delta.x())
-                self.move(g.right() - new_w - 2 * BORDER + 1, g.top())
-                self._text_width = new_w
-                self._fit_height()
+            self._apply_drag(self._drag, delta.x(), delta.y())
             return
-        zone = self._zone(pos)
-        self.setCursor({"move": Qt.CursorShape.SizeAllCursor,
-                        "left": Qt.CursorShape.SizeHorCursor,
-                        "right": Qt.CursorShape.SizeHorCursor}.get(zone or "", Qt.CursorShape.ArrowCursor))
+        zone = self._zone(event.position().toPoint())
+        self.setCursor(_CURSORS.get(zone or "", Qt.CursorShape.ArrowCursor))
+
+    def _apply_drag(self, zone: str, dx: int, dy: int) -> None:
+        g = QRect(self._press_geom)
+        if zone == "move":
+            self.move(g.topLeft() + QPoint(dx, dy))
+            return
+        left, top, right, bottom = g.left(), g.top(), g.right(), g.bottom()
+        min_w, min_h = MIN_WIDTH + 2 * BORDER, self.edit.fontMetrics().lineSpacing() + 2 * BORDER
+        if "w" in zone:
+            left = min(left + dx, right - min_w + 1)
+        if "e" in zone:
+            right = max(right + dx, left + min_w - 1)
+        if "n" in zone:
+            top = min(top + dy, bottom - min_h + 1)
+        if "s" in zone:
+            bottom = max(bottom + dy, top + min_h - 1)
+        self._text_width = right - left + 1 - 2 * BORDER
+        if "n" in zone or "s" in zone:
+            self._box_height = bottom - top + 1 - 2 * BORDER
+        self.move(left, top)
+        self._fit_height()
+        if "n" in zone and self.height() != bottom - top + 1:
+            self.move(left, bottom - self.height() + 1)  # text taller than asked: keep bottom edge
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         zone = self._zone(event.position().toPoint())
@@ -173,15 +222,9 @@ class TextBoxEditor(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setPen(QPen(QColor("#5B9BD5"), 1, Qt.PenStyle.DashLine))
-        r = self.rect().adjusted(BORDER // 2, BORDER // 2, -BORDER // 2 - 1, -BORDER // 2 - 1)
-        p.drawRect(r)
+        p.drawRect(self._frame_rect())
         p.setPen(QPen(QColor("#5B9BD5"), 1))
         p.setBrush(QColor("white"))
-        xs = (r.left(), r.center().x(), r.right())
-        ys = (r.top(), r.center().y(), r.bottom())
-        for x in xs:
-            for y in ys:
-                if (x, y) == (r.center().x(), r.center().y()):
-                    continue
-                p.drawRect(x - HANDLE // 2, y - HANDLE // 2, HANDLE, HANDLE)
+        for c in self._handles().values():
+            p.drawRect(c.x() - HANDLE // 2, c.y() - HANDLE // 2, HANDLE, HANDLE)
         p.end()

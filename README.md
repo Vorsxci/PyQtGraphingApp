@@ -1,8 +1,8 @@
-# Graph Suite
+# PubliGraph Suite
 
 A desktop app for making publication-quality charts from CSV files, built on
 **PyQt6** and **matplotlib**. Prepare your data in Excel (or anything else),
-save it as CSV, and use Graph Suite to map columns, pick a chart family and
+save it as CSV, and use PubliGraph Suite to map columns, pick a chart family and
 variant, style it, and export PNG / SVG / PDF.
 
 ![Main window with the Format pane](docs/screenshot-format-pane.png)
@@ -20,35 +20,37 @@ python -m graphsuite               # or: python -m graphsuite examples/monthly_s
 
 `pip install -e .` also works and adds a `graphsuite` command.
 
-## Windows app (GraphSuite.exe)
+## Windows app (PubliGraphSuite.exe)
 
-To run Graph Suite like any other Windows program, with no terminal:
+To run PubliGraph Suite like any other Windows program, with no terminal:
 
 1. Install Python 3.10+ from [python.org](https://www.python.org/downloads/) (only needed to build).
 2. Double-click **`build_exe.bat`** in the app folder. The first build takes a
    few minutes: it creates `.venv`, installs the dependencies plus
    PyInstaller, and builds the app.
-3. Open **`dist\GraphSuite\`** and double-click **`GraphSuite.exe`**.
+3. Open **`dist\PubliGraphSuite\`** and double-click **`PubliGraphSuite.exe`**.
 
 From there:
 
 - **Pin to taskbar**: start the exe, right-click its taskbar icon, *Pin to taskbar*.
 - **Start menu**: right-click the exe, *Pin to Start*.
 - **Desktop shortcut**: right-click the exe, *Show more options* (Windows 11), *Send to* > *Desktop (create shortcut)*.
-- **Open a CSV directly**: drag a `.csv` onto the exe or its shortcut, or use *Open with* > *Choose another app* > browse to `GraphSuite.exe`.
+- **Open a CSV directly**: drag a `.csv` onto the exe or its shortcut, or use *Open with* > *Choose another app* > browse to `PubliGraphSuite.exe`.
 
-Keep the whole `dist\GraphSuite` folder together (the exe needs its
+Keep the whole `dist\PubliGraphSuite` folder together (the exe needs its
 `_internal` folder) and point shortcuts at the exe inside it. You can move or
-copy that folder anywhere, e.g. `C:\Apps\GraphSuite`, before making shortcuts.
+copy that folder anywhere, e.g. `C:\Apps\PubliGraphSuite`, before making shortcuts.
+Builds made before the rename to PubliGraph Suite were called `GraphSuite.exe`; delete the old `dist\GraphSuite` folder and re-pin the new exe.
+
 After pulling new code, run `build_exe.bat` again; existing shortcuts and pins
 keep working because the exe path stays the same.
 
 Prefer one single file? Run `build_exe.bat onefile` in a terminal to get
-`dist\GraphSuite.exe`. It is easier to move around but starts a few seconds
+`dist\PubliGraphSuite.exe`. It is easier to move around but starts a few seconds
 slower, because it unpacks itself on every launch.
 
 Every push and pull request also builds the exe on GitHub (the *Windows exe*
-workflow); the zipped `dist\GraphSuite` folder can be downloaded from the run's
+workflow); the zipped `dist\PubliGraphSuite` folder can be downloaded from the run's
 *Artifacts* section if you'd rather not build it yourself.
 
 The icon lives in `graphsuite/resources/`; `python packaging/make_icon.py` regenerates it.
@@ -68,7 +70,7 @@ The chart tools follow Excel's layout:
 | Zoom / pan | matplotlib toolbar above the chart (turn the tool off again to click-select) |
 | Export | **Export…** or `Ctrl+E` → PNG (300 dpi), SVG (editable text) or PDF (embedded fonts). The export size is set under *Format Chart Area › Size* |
 
-| Read and mark up the chart | **Tools** row under *Summarize*: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click and type straight into a floating text box; drag its border to move it, its side handles to change the width; Esc or a click elsewhere finishes; click the text again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Clear* removes them all; `Esc` puts the tool down. Everything added is saved in the chart and exported |
+| Read and mark up the chart | **Tools** row under *Summarize*: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click and type straight into a floating text box; drag its border to move it and any of its eight handles to resize it (corners resize both ways); Esc or a click elsewhere finishes; click the text again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Clear* removes them all; `Esc` puts the tool down. Everything added is saved in the chart and exported |
 | Undo anything | **Undo** `Ctrl+Z` / **Redo** `Ctrl+Y` (toolbar and *Edit* menu) cover chart type, data choices, Format pane edits, chart elements, annotations and zoom/pan |
 | Click-to-format on/off | *View › Click Chart to Format*. When off, clicks on the chart do nothing (no accidental Format pane changes). It is paused automatically while a tool is in use |
 | Transparent backgrounds | *Format Chart Area / Plot Area › Fill › No Fill*: shown as a checkerboard on screen, exported as a transparent PNG/SVG/PDF background |

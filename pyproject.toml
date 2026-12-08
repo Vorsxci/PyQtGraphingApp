@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "graphsuite"
 version = "0.1.0"
-description = "Desktop graphing suite for publication-quality charts from CSV files (PyQt + matplotlib)."
+description = "PubliGraph Suite: publication-quality charts from CSV files (PyQt + matplotlib)."
 requires-python = ">=3.10"
 dependencies = [
     "PyQt6>=6.5",
@@ -19,6 +19,7 @@ dev = ["pytest>=7"]
 
 [project.scripts]
 graphsuite = "graphsuite.app:main"
+publigraph = "graphsuite.app:main"
 
 [tool.setuptools]
 packages = ["graphsuite"]

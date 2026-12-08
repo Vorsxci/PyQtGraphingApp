@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 from matplotlib.lines import Line2D
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
@@ -38,7 +38,7 @@ TOOLS = {
     "crosshair": "Point readout: hover to read values, click a point or curve to pin its x and y "
                  "(click a pinned label again to remove it)",
     "text": "Text: click on the chart or around it and type; drag the box border to move it, "
-            "the side handles to resize it; click existing text to edit it",
+            "the handles to resize it; click existing text to edit it",
     "pen": "Pen: drag to draw on the chart (tick Highlighter for a wide translucent marker)",
 }
 
@@ -347,14 +347,16 @@ class AnnotationController:
         ed = TextBoxEditor(self.w.canvas)
         ed.configure(a.text, self._font_px(size), a.bold, a.color or "#000000",
                      self.spec.style.font_family)
-        width = None
-        if a.box_width:
-            width = round(a.box_width / 72.0 * self.w.figure.dpi / self._dpr())
-        ed.place(left, top, width)
+        pt_to_px = self.w.figure.dpi / 72.0 / self._dpr()
+        width = round(a.box_width * pt_to_px) if a.box_width else None
+        height = round(a.box_height * pt_to_px) if a.box_height else None
+        ed.place(left, top, width, height)
         ed.finished.connect(self.commit_text)
         self.editor, self._editing_index = ed, index
         self._editing_new = new
-        ed.start()
+        # Show and focus once the click that opened it has been fully handled; taking
+        # focus in the middle of the canvas's mouse press left typing invisible on Windows.
+        QTimer.singleShot(0, ed.start)
 
     def commit_text(self) -> None:
         """Close the floating editor and store its text, position and width."""
@@ -383,7 +385,10 @@ class AnnotationController:
             a.x, a.y = (float(v) for v in
                         self.w.figure.transFigure.inverted().transform((x_disp, y_disp)))
         a.text = text
-        a.box_width = rect.width() * self._dpr() / self.w.figure.dpi * 72.0
+        px_to_pt = self._dpr() / self.w.figure.dpi * 72.0
+        a.box_width = rect.width() * px_to_pt
+        user_h = ed.user_height()
+        a.box_height = user_h * px_to_pt if user_h else None
         self.w.render()
 
     def _coords_for(self, event) -> tuple[str, float, float]:

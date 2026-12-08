@@ -24,7 +24,7 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 
 from .chart_spec import (
     DASH_STYLES,
@@ -652,8 +652,21 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
             text = a.text
             if a.box_width:
                 text = wrap_text(text, a.box_width, size, weight, spec.style.font_family)
-            bbox = dict(boxstyle="square,pad=0.3", fc="white", ec=a.color or "#333333",
-                        lw=0.8) if a.box else None
+            bbox = None
+            if a.box and a.box_width:
+                # A box of the size the user dragged it to (at least tall enough for
+                # the text), anchored at the text's top-left corner.
+                pad = size * 0.3
+                n_lines = text.count("\n") + 1
+                h_pt = max(a.box_height or 0.0, n_lines * size * 1.25)
+                at_anchor = fig.dpi_scale_trans + mtransforms.ScaledTranslation(a.x, a.y, trans)
+                rect = Rectangle(((-pad) / 72, -(h_pt + pad) / 72), (a.box_width + 2 * pad) / 72,
+                                 (h_pt + 2 * pad) / 72, transform=at_anchor, fc="white",
+                                 ec=a.color or "#333333", lw=0.8, clip_on=False, zorder=5.9,
+                                 gid=gid, in_layout=False)
+                ax.add_artist(rect)
+            elif a.box:
+                bbox = dict(boxstyle="square,pad=0.3", fc="white", ec=a.color or "#333333", lw=0.8)
             # (x, y) is the top-left corner of the text box, as in Office apps.
             t = ax.text(a.x, a.y, text, transform=trans, fontsize=size,
                         color=a.color or "#000000", fontweight=weight, ha="left", va="top",

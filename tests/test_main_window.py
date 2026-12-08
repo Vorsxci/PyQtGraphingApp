@@ -139,8 +139,10 @@ def test_tools_pin_points_add_text_and_draw(window):
 
     w.tool_palette.set_active("text")
     _fire(w, "button_press_event", px(200, 60))
+    QApplication.processEvents()  # the box opens right after the click is handled
     ed = w.annotator.editor
     assert ed is not None and not ed.isHidden()  # floating box, typed into live
+    assert ed.edit.hasFocus() or not w.isVisible()
     ed.edit.setPlainText("Note")
     ed.finished.emit()  # Esc / Ctrl+Enter
     assert w.annotator.editor is None
@@ -164,8 +166,6 @@ def test_tools_pin_points_add_text_and_draw(window):
 
 
 def test_text_box_move_resize_and_wrap(window):
-    from PyQt6.QtCore import QPoint
-
     w = window
     w.load_path(EXAMPLES / "replicate_timecourse.csv")
     w.canvas.draw()
@@ -175,9 +175,10 @@ def test_text_box_move_resize_and_wrap(window):
     ed = w.annotator.editor
     ed.edit.setPlainText("A rather long note that should wrap inside the box")
     first = (w.spec.annotations[-1].x, w.spec.annotations[-1].y)
-    ed.move(ed.pos() + QPoint(40, 30))  # drag
-    ed._text_width = 90  # side handle
-    ed._fit_height()
+    ed._press_geom = ed.geometry()
+    ed._apply_drag("move", 40, 30)  # drag the border
+    ed._press_geom = ed.geometry()
+    ed._apply_drag("e", -80, 0)  # narrower: the text wraps
     w.annotator.commit_text()
     a = w.spec.annotations[-1]
     assert a.x > first[0] and a.y < first[1]  # moved right and down
@@ -248,3 +249,33 @@ def test_app_wide_undo_redo(window):
     w._canvas_released(None)
     w.undo()
     assert (w.figure.axes[0].get_xlim(), w.figure.axes[0].get_ylim()) == before
+
+
+def test_text_box_handles_resize_in_every_direction(window, qapp):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.canvas.draw()
+    w.tool_palette.set_active("text")
+    _fire(w, "button_press_event", w.figure.axes[0].transData.transform((100, 60)))
+    qapp.processEvents()
+    ed = w.annotator.editor
+    ed.edit.setPlainText("Hi")
+    g0 = ed.geometry()
+
+    def drag(zone, dx, dy):
+        ed._press_geom = ed.geometry()
+        ed._apply_drag(zone, dx, dy)
+        return ed.geometry()
+
+    g = drag("se", 30, 40)  # corner: both directions at once
+    assert g.width() == g0.width() + 30 and g.height() == g0.height() + 40 and g.topLeft() == g0.topLeft()
+    g1 = drag("s", 0, 20)  # bottom: height only
+    assert g1.height() == g.height() + 20 and g1.width() == g.width()
+    g2 = drag("n", 0, -10)  # top: grows upward, bottom edge stays
+    assert g2.height() == g1.height() + 10 and g2.bottom() == g1.bottom()
+    g3 = drag("nw", -15, 5)  # opposite corner
+    assert g3.right() == g2.right() and g3.bottom() == g2.bottom()
+    assert g3.width() == g2.width() + 15 and g3.height() == g2.height() - 5
+    w.annotator.commit_text()
+    a = w.spec.annotations[-1]
+    assert a.box_height and a.box_height > 0 and a.box_width > 0

@@ -1,4 +1,4 @@
-"""Application entry point: ``python -m graphsuite``, ``graphsuite`` or GraphSuite.exe."""
+"""Application entry point: ``python -m graphsuite``, ``graphsuite`` or PubliGraphSuite.exe."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 ICON_PATH = Path(__file__).resolve().parent / "resources" / "icon.png"
 # Lets Windows group the window under its own taskbar button and pin it with
 # the right icon, instead of lumping it in with python.exe.
-APP_USER_MODEL_ID = "GraphSuite.GraphSuite"
+APP_USER_MODEL_ID = "PubliGraphSuite.PubliGraphSuite"
 
 
 def _set_windows_app_id() -> None:
@@ -33,7 +33,7 @@ def _install_error_dialog() -> None:
         try:
             from PyQt6.QtWidgets import QMessageBox
 
-            box = QMessageBox(QMessageBox.Icon.Critical, "Graph Suite error", str(exc) or exc_type.__name__)
+            box = QMessageBox(QMessageBox.Icon.Critical, "PubliGraph Suite error", str(exc) or exc_type.__name__)
             box.setDetailedText(text)
             box.exec()
         except Exception:
@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     from .main_window import MainWindow
 
     app = QApplication(argv)
-    app.setApplicationName("Graph Suite")
+    app.setApplicationName("PubliGraph Suite")
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
     _install_error_dialog()
