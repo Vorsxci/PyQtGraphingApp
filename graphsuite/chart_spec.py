@@ -245,6 +245,7 @@ class Annotation:
     bold: bool = False
     box: bool = False  # draw a box behind text
     box_width: float | None = None  # text box width in points (wraps text); None = no wrap
+    box_height: float | None = None  # text box height in points; None = fit the text
     width: float = 2.0  # pen width (pt)
     alpha: float = 1.0  # < 1 for the highlighter
 

@@ -90,10 +90,10 @@ def _get_path(d: dict, path: str):
 class MainWindow(QMainWindow):
     def __init__(self, registry: DatasetRegistry | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("Graph Suite")
+        self.setWindowTitle("PubliGraph Suite")
         self.resize(1440, 860)
         self.registry = registry or DatasetRegistry()
-        self.settings = QSettings("GraphSuite", "GraphSuite")
+        self.settings = QSettings("GraphSuite", "GraphSuite")  # old key kept so saved settings survive the rename
         self.spec = ChartSpec()
         self.last_data = None  # PlotData of the last successful render
         self._updating = False  # suppress renders while repopulating widgets
