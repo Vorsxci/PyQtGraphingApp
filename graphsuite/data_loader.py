@@ -38,6 +38,44 @@ def numeric_columns(df: pd.DataFrame) -> list[str]:
     return [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
 
 
+_ERROR_SUFFIXES = ("stdev", "std dev", "std", "sd", "sem", "se", "err", "error", "ci")
+_X_NAMES = ("time", "x", "t", "date", "hour", "hours", "min", "minutes", "day", "days",
+            "dose", "conc", "concentration", "temperature", "temp", "wavelength")
+
+
+def _norm(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def guess_error_column(columns: list[str], y: str) -> str | None:
+    """Find an error column for series ``y``, e.g. ``"S1 stdev"`` or ``"S1_sd"``."""
+    base = _norm(y)
+    by_norm = {_norm(c): c for c in columns if c != y}
+    for suffix in _ERROR_SUFFIXES:
+        key = _norm(suffix)
+        for cand in (base + key, key + base):
+            if cand in by_norm:
+                return by_norm[cand]
+    return None
+
+
+def is_error_column(columns: list[str], col: str) -> bool:
+    """True if ``col`` looks like the error column of another column."""
+    return any(guess_error_column(columns, other) == col for other in columns if other != col)
+
+
+def guess_x_column(df: pd.DataFrame) -> str | None:
+    """Pick a likely X column: a time/dose-like name, else the first column."""
+    cols = [str(c) for c in df.columns]
+    if not cols:
+        return None
+    for c in cols:
+        n = _norm(c)
+        if n in _X_NAMES or any(n.startswith(name) and len(name) > 2 for name in _X_NAMES):
+            return c
+    return cols[0]
+
+
 def summarize(df: pd.DataFrame) -> str:
     """One-line dataset summary for the status bar."""
     n_num = len(numeric_columns(df))
