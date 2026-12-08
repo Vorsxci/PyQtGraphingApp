@@ -61,6 +61,9 @@ The chart tools follow Excel's layout:
 
 | Action | How |
 | --- | --- |
+| Switch between sheets | Tabs along the bottom, like Excel: **Data** (the table), **Graph** (the chart editor) and **Figure** (figure canvas, coming next) |
+| Several graphs at once | Graph sub-tabs above the chart: **+** (`Ctrl+Shift+N`) adds one, double-click to rename, drag to reorder, right-click to duplicate or close. Each graph keeps its own settings and undo history |
+| Save the whole session | *File › Save Project* (`Ctrl+S`) writes one `.pgs` file holding the data and every graph; *Open Project…* (`Ctrl+Shift+O`) or dropping a `.pgs` on the exe reopens it. Your original CSVs are never modified |
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
 | Reload the current file after editing it in Excel | **Reload** or `F5` |
 | Map data | Left panel: X values, one or more series (Ctrl/Shift-click), optional *Group by* column for long-format data, optional *Aggregate per X* (mean, median, sum, min, max, count, std) |
@@ -76,6 +79,10 @@ The chart tools follow Excel's layout:
 | Transparent backgrounds | *Format Chart Area / Plot Area › Fill › No Fill*: shown as a checkerboard on screen, exported as a transparent PNG/SVG/PDF background |
 
 Untick **Live update** for big files and press **Render** when ready.
+
+![Graph sub-tabs and the bottom sheet tabs](docs/screenshot-graph-tabs.png)
+
+![The Data sheet](docs/screenshot-data-tab.png)
 
 ![Tools: pinned point values, text and highlighter](docs/screenshot-tools.png)
 
@@ -133,7 +140,9 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/data_loader.py` | CSV loading, named dataset registry, reload, recent files | no |
 | `graphsuite/transforms.py` | Shapes data for plotting (grouping, aggregation, error values, % of total), smoothed lines, trendline fitting | no |
 | `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw`, `export`, `render_png` (previews), `hit_test` (click-to-select), publication style | no |
-| `graphsuite/main_window.py` | Window: top bar, data panel, canvas + toolbar, Add Chart Element menu, status bar | yes |
+| `graphsuite/project.py` | `.pgs` project files (zip of `project.json` + each dataset as CSV), `GraphDoc` per graph | no |
+| `graphsuite/main_window.py` | Window: top bar, sheet tabs, graph sub-tabs, data panel, canvas + toolbar, Add Chart Element menu, project save/open, status bar | yes |
+| `graphsuite/data_view.py` | The Data sheet: spreadsheet view over the DataFrame (only visible cells are drawn) | yes |
 | `graphsuite/format_pane.py` | The Format pane | yes |
 | `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
 | `graphsuite/widgets.py` | Collapsible sections, colour picker | yes |
