@@ -61,9 +61,11 @@ The chart tools follow Excel's layout:
 
 | Action | How |
 | --- | --- |
-| Switch between sheets | Tabs along the bottom, like Excel: **Data** (an editable table), **Graph** (the chart editor) and **Figure** (figure canvas, coming next) |
+| Switch between sheets | Tabs along the bottom, like Excel: **Data** (an editable table), **Graph** (the chart editor) and **Figure** (lay out a figure) |
 | Edit data | **Data** sheet: type into cells (double-click or just start typing), `Ctrl+C`/`Ctrl+V` to and from Excel (pasting grows the table as needed), `Delete` clears. Right-click a cell or a row/column header to insert, delete or rename rows and columns. **New Table** starts an empty sheet to paste into. `Ctrl+Z` on the Data sheet undoes data edits |
 | Summary columns | Right-click › **Add Function…** (or the button): Average, Standard deviation, SEM, Median, Min, Max, Sum or Count of the columns you tick, row by row. Tick *Also add its standard deviation* to get a matching `<name> stdev` column that is linked as error bars. Function columns (shaded, marked ƒ) update whenever their inputs change; right-click to *Edit Function…* or *Convert to Values* |
+| Compose a figure | **Figure** sheet: *Insert Graph* (live: it redraws when the graph or its data changes, at its size on the page so fonts keep their point size), *Image…* (or drag a file in, or `Ctrl+V` a copied picture), *Text* (double-click to edit), *Shapes* (rectangle, rounded rectangle, ellipse, line, arrow). Drag to move, drag the handles to resize (`Shift` keeps proportions; pictures keep them by default), `Ctrl+D` duplicates, `Delete` removes, *Bring to Front / Send to Back*. With nothing selected, the panel on the right sets the page: free size in mm or a preset (single/1.5/double column, A4, Letter, 16:9), *Scale content with the page*, *Fit Page to Content* (crop), background (white, any colour, or No Fill). Select an item for its colours, line width, font and exact position/size in mm. `Ctrl+wheel` zooms |
+| Export a figure | *Export Figure…*: **PNG** at the DPI you choose (transparent if the page background is No Fill), **JPG**, or **SVG** (graphs stay matplotlib vectors, text stays text). The page size is the exported size |
 | Several graphs at once | Graph sub-tabs above the chart: **+** (`Ctrl+Shift+N`) adds one, double-click to rename, drag to reorder, right-click to duplicate or close. Each graph keeps its own settings and undo history |
 | Save the whole session | *File › Save Project* (`Ctrl+S`) writes one `.pgs` file holding the data and every graph; *Open Project…* (`Ctrl+Shift+O`) or dropping a `.pgs` on the exe reopens it. Your original CSVs are never modified |
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
@@ -87,6 +89,8 @@ Untick **Live update** for big files and press **Render** when ready.
 ![The Data sheet with Mean and Mean stdev function columns](docs/screenshot-data-tab.png)
 
 ![Add Function](docs/screenshot-add-function.png)
+
+![The Figure sheet](docs/screenshot-figure.png)
 
 ![Tools: pinned point values, text and highlighter](docs/screenshot-tools.png)
 
@@ -143,9 +147,10 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/chart_spec.py` | `ChartSpec` with `StyleOptions`, `ChartElements`, `AxisOptions` and per-series `SeriesStyle`; chart catalogue, validation, JSON round-trip | no |
 | `graphsuite/data_loader.py` | CSV loading, named dataset registry, reload, recent files | no |
 | `graphsuite/transforms.py` | Shapes data for plotting (grouping, aggregation, error values, % of total), smoothed lines, trendline fitting | no |
-| `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw`, `export`, `render_png` (previews), `hit_test` (click-to-select), publication style | no |
+| `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw`, `export`, `render_png` (previews), `render_svg` (figure graphs), `hit_test` (click-to-select), publication style | no |
 | `graphsuite/project.py` | `.pgs` project files (zip of `project.json` + each dataset as CSV), `GraphDoc` per graph | no |
 | `graphsuite/main_window.py` | Window: top bar, sheet tabs, graph sub-tabs, data panel, canvas + toolbar, Add Chart Element menu, project save/open, status bar | yes |
+| `graphsuite/figure_canvas.py` | The Figure sheet: page, graph/image/text/shape items on a `QGraphicsScene`, format panel, layout undo, PNG/JPG/SVG export | yes |
 | `graphsuite/data_functions.py` | Function columns (`ColumnFunction` recipes: Average, Stdev, SEM, …) recomputed row by row | no |
 | `graphsuite/data_view.py` | The Data sheet: editable spreadsheet over the DataFrame (only visible cells are drawn), paste, Add Function dialog, data undo | yes |
 | `graphsuite/format_pane.py` | The Format pane | yes |
