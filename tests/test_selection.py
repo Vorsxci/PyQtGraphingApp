@@ -156,3 +156,43 @@ def test_series_selection_shows_point_handles(window):
     w.selection.set_target("series:S1")
     assert len(overlay(w)) == 6  # one per data point
     assert not w.selection.movable("series:S1")
+
+
+def test_layout_follows_dragged_axis_title_both_ways(window):
+    w = window
+    w.y_list.clearSelection()
+    w.y_list.item(1).setSelected(True)  # one series: the y axis gets a title
+    w.render()
+    w.canvas.draw()
+    left = lambda: w.figure.axes[0].get_position().x0  # noqa: E731
+    start = left()
+    b = w.selection.bbox("axis_title_y")
+    w.selection.set_target("axis_title_y")
+    drag(w, center(b), (center(b)[0] - 25, center(b)[1]))
+    assert left() < start - 0.01  # moved away from the axis: the plot grows
+    b = w.selection.bbox("axis_title_y")
+    drag(w, center(b), (center(b)[0] + 25, center(b)[1]))
+    assert abs(left() - start) < 0.01  # dragged back: the plot shrinks again
+
+
+def test_fit_to_figure_button(window):
+    w = window
+    acts = w.nav_toolbar.actions()
+    zoom = w.nav_toolbar._actions["zoom"]
+    assert acts.index(w.act_fit) == acts.index(zoom) + 1  # right after Zoom
+    s = w.spec.style
+    s.plot_rect = [0.3, 0.3, 0.3, 0.3]
+    s.title_xy = [1.05, 1.1]  # dragged off the top-right corner
+    w.spec.elements.legend_xy = [-0.2, 0.5]
+    w.render()
+    w.canvas.draw()
+    w.act_fit.trigger()
+    w.canvas.draw()
+    assert s.plot_rect is None
+    fig = w.figure.bbox
+    for target in ("title", "legend"):
+        box = w.selection.bbox(target)
+        assert box.x0 >= fig.x0 - 1 and box.x1 <= fig.x1 + 1
+        assert box.y0 >= fig.y0 - 1 and box.y1 <= fig.y1 + 1
+    plot = w.figure.axes[0].get_window_extent(w.figure.canvas.get_renderer())
+    assert not plot.overlaps(w.selection.bbox("title"))  # room was made for the title

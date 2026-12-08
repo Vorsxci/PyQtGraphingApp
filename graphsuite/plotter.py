@@ -218,7 +218,61 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             pass
         if spec.style.plot_rect and len(spec.style.plot_rect) == 4:
             ax.set_position(spec.style.plot_rect)  # the plot area was dragged/resized
+        else:
+            make_room_for_moved_titles(fig, ax)
     return data
+
+
+def make_room_for_moved_titles(fig: Figure, ax: Axes, gap_pt: float = 4.0) -> None:
+    """Shrink the plot area just enough that titles dragged into the margins
+    don't overlap it (or its tick labels).
+
+    The layout above ignores dragged titles, so the result depends only on where
+    they are now: drag a title outwards and the plot grows back, drag it in
+    and the plot makes room. A title dropped inside the plot area is left
+    there on top of the plot, on purpose.
+    """
+    moved = [t for t in ax.texts if t.get_gid() in ("title", "axis_title_x", "axis_title_y")]
+    if not moved:
+        return
+    renderer = fig.canvas.get_renderer() if hasattr(fig.canvas, "get_renderer") else fig._get_renderer()  # noqa: SLF001
+    gap = gap_pt * fig.dpi / 72.0
+    pos = ax.get_position()
+    fw, fh = fig.bbox.width, fig.bbox.height
+    for _ in range(2):  # tick labels move with the plot: a second pass settles it
+        frame = ax.get_window_extent(renderer)
+        # the plot with its tick labels, without the moved titles
+        for t in moved:
+            t.set_in_layout(False)
+        inner = ax.get_tightbbox(renderer, bbox_extra_artists=[])
+        left, right, bottom, top = 0.0, 0.0, 0.0, 0.0
+        for t in moved:
+            tb = t.get_window_extent(renderer)
+            cx, cy = (tb.x0 + tb.x1) / 2, (tb.y0 + tb.y1) / 2
+            if (tb.x0 >= frame.x0 and tb.x1 <= frame.x1 and tb.y0 >= frame.y0
+                    and tb.y1 <= frame.y1):
+                continue  # dropped on the plot itself: an overlay
+            mx, my = (frame.x0 + frame.x1) / 2, (frame.y0 + frame.y1) / 2
+            if tb.y1 > inner.y0 and tb.y0 < inner.y1:  # level with the plot
+                if tb.x0 < frame.x0 and cx < mx:
+                    left = max(left, tb.x1 + gap - inner.x0)
+                elif tb.x1 > frame.x1 and cx > mx:
+                    right = max(right, inner.x1 - (tb.x0 - gap))
+            if tb.x1 > inner.x0 and tb.x0 < inner.x1:  # above or below it
+                if tb.y0 < frame.y0 and cy < my:
+                    bottom = max(bottom, tb.y1 + gap - inner.y0)
+                elif tb.y1 > frame.y1 and cy > my:
+                    top = max(top, inner.y1 - (tb.y0 - gap))
+        if not any(v > 0.5 for v in (left, right, bottom, top)):
+            break
+        x0 = pos.x0 + max(left, 0) / fw
+        x1 = pos.x1 - max(right, 0) / fw
+        y0 = pos.y0 + max(bottom, 0) / fh
+        y1 = pos.y1 - max(top, 0) / fh
+        if x1 - x0 < 0.15 or y1 - y0 < 0.15:
+            break  # never squash the plot to nothing
+        pos = mtransforms.Bbox.from_extents(x0, y0, x1, y1)
+        ax.set_position(pos)
 
 
 # ---------------------------------------------------------------------------
