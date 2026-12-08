@@ -38,6 +38,7 @@ class DatasetRecord:
     key: str
     source: str  # original CSV path ("" if unknown)
     df: pd.DataFrame
+    functions: list[dict] = field(default_factory=list)  # ColumnFunction.to_dict()
 
 
 @dataclass
@@ -54,7 +55,8 @@ def save_project(path: str | Path, project: Project) -> Path:
     meta = {
         "format": "PubliGraph Suite project",
         "version": FORMAT_VERSION,
-        "datasets": [{"key": d.key, "source": d.source, "file": f"data/{i}.csv"}
+        "datasets": [{"key": d.key, "source": d.source, "file": f"data/{i}.csv",
+                      "functions": d.functions}
                      for i, d in enumerate(project.datasets)],
         "graphs": [{"name": g.name, "spec": g.spec} for g in project.graphs],
         "active_graph": project.active_graph,
@@ -77,7 +79,8 @@ def load_project(path: str | Path) -> Project:
         datasets = []
         for d in meta.get("datasets", []):
             df = pd.read_csv(io.BytesIO(zf.read(d["file"])))
-            datasets.append(DatasetRecord(key=d["key"], source=d.get("source", ""), df=df))
+            datasets.append(DatasetRecord(key=d["key"], source=d.get("source", ""), df=df,
+                                          functions=list(d.get("functions", []))))
     graphs = [GraphDoc(name=g["name"], spec=g["spec"]) for g in meta.get("graphs", [])]
     active = int(meta.get("active_graph", 0))
     return Project(datasets, graphs, min(max(active, 0), max(len(graphs) - 1, 0)))

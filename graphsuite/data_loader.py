@@ -91,6 +91,7 @@ class Dataset:
     key: str
     path: Path | None  # None for data that only lives in a project file
     df: pd.DataFrame
+    functions: list = field(default_factory=list)  # data_functions.ColumnFunction recipes
 
 
 @dataclass
@@ -129,11 +130,16 @@ class DatasetRegistry:
         if ds.path is None or not ds.path.exists():
             raise FileNotFoundError(f"The original file for {key!r} is not available.")
         ds.df = load_csv(ds.path)
+        if ds.functions:
+            from .data_functions import apply_functions
+            apply_functions(ds.df, ds.functions)
         return ds
 
-    def add(self, key: str, df: pd.DataFrame, path: str | Path | None = None) -> Dataset:
+    def add(self, key: str, df: pd.DataFrame, path: str | Path | None = None,
+            functions: list | None = None) -> Dataset:
         """Register an in-memory table (e.g. from a project file) under ``key``."""
-        ds = Dataset(key=key, path=Path(path) if path else None, df=df)
+        ds = Dataset(key=key, path=Path(path) if path else None, df=df,
+                     functions=list(functions or []))
         self.datasets[key] = ds
         return ds
 

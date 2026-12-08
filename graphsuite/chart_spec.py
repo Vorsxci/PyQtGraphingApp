@@ -369,3 +369,23 @@ def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:
     assert is_dataclass(cls)
     known = {f.name for f in fields(cls)}
     return {k: v for k, v in data.items() if k in known}
+
+
+def rename_column_in_spec(d: dict, old: str, new: str) -> None:
+    """Point a spec dict (``ChartSpec.to_dict()``) at a renamed data column."""
+    for key in ("x", "group", "z"):
+        if d.get(key) == old:
+            d[key] = new
+    for key in ("y", "secondary_y"):
+        if isinstance(d.get(key), list):
+            d[key] = [new if c == old else c for c in d[key]]
+    series = d.get("series")
+    if isinstance(series, dict):
+        if old in series and new not in series:
+            series[new] = series.pop(old)
+        for st in series.values():
+            if isinstance(st, dict) and st.get("error_column") == old:
+                st["error_column"] = new
+    for a in d.get("annotations", []) or []:
+        if isinstance(a, dict) and a.get("series") == old:
+            a["series"] = new

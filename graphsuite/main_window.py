@@ -54,7 +54,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import plotter
-from .chart_spec import AGGREGATIONS, DATA_LABEL_POSITIONS, ERROR_BAR_KINDS, ChartSpec
+from .chart_spec import AGGREGATIONS, DATA_LABEL_POSITIONS, ERROR_BAR_KINDS, ChartSpec, rename_column_in_spec
 from .chart_type_dialog import ChangeChartTypeDialog
 from .data_loader import (
     DatasetRegistry,
@@ -64,6 +64,7 @@ from .data_loader import (
     numeric_columns,
     summarize,
 )
+from .data_functions import ColumnFunction
 from .data_view import DataTab
 from .format_pane import FormatPane
 from .project import EXTENSION, DatasetRecord, GraphDoc, Project, load_project, save_project
@@ -140,6 +141,11 @@ class MainWindow(QMainWindow):
 
         # Excel-style sheet tabs along the bottom.
         self.data_tab = DataTab(self.registry)
+        self.data_tab.dataEdited.connect(self._data_edited)
+        self.data_tab.datasetAdded.connect(self._dataset_added)
+        self.data_tab.columnRenamed.connect(self._column_renamed)
+        self.data_tab.undoChanged.connect(self._update_undo_actions)
+        self.data_tab.status.connect(self.render_label.setText)
         self.figure_tab = QLabel("Figure canvas: coming next.\n\n"
                                  "Lay out graphs, images, shapes and text here, then export.")
         self.figure_tab.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -433,13 +439,17 @@ class MainWindow(QMainWindow):
         key = self.dataset_combo.currentText()
         if key not in self.registry:
             return
+        ds = self.registry.datasets[key]
+        before = (ds.df.copy(), list(ds.functions))
         try:
             self.registry.reload(key)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Reload failed", str(exc))
             return
+        self.data_tab._push_undo(key, *before)  # reloading drops in-app edits: keep them undoable
         self._dataset_changed(key, keep_selection=True)
         self.data_tab.refresh(key)
+        self._set_dirty()
         self.render_label.setText("Reloaded")
 
     def _populate_columns(self, key: str) -> None:
@@ -738,10 +748,16 @@ class MainWindow(QMainWindow):
         self._committed = state
 
     def undo(self) -> None:
-        self._step(self._undo, self._redo, "Undo")
+        if self.sheets.currentIndex() == self.DATA_SHEET:
+            self.data_tab.undo()
+        else:
+            self._step(self._undo, self._redo, "Undo")
 
     def redo(self) -> None:
-        self._step(self._redo, self._undo, "Redo")
+        if self.sheets.currentIndex() == self.DATA_SHEET:
+            self.data_tab.redo()
+        else:
+            self._step(self._redo, self._undo, "Redo")
 
     def _step(self, source: list, target: list, label: str) -> None:
         self.annotator.commit_text()
@@ -803,8 +819,14 @@ class MainWindow(QMainWindow):
         self._update_chart_label()
 
     def _update_undo_actions(self) -> None:
-        if hasattr(self, "act_undo"):
-            on_graph = not hasattr(self, "sheets") or self.sheets.currentIndex() == self.GRAPH_SHEET
+        if not hasattr(self, "act_undo"):
+            return
+        sheet = self.sheets.currentIndex() if hasattr(self, "sheets") else self.GRAPH_SHEET
+        if sheet == self.DATA_SHEET:  # Ctrl+Z on the Data sheet undoes data edits
+            self.act_undo.setEnabled(self.data_tab.can_undo())
+            self.act_redo.setEnabled(self.data_tab.can_redo())
+        else:
+            on_graph = sheet == self.GRAPH_SHEET
             self.act_undo.setEnabled(on_graph and bool(self._undo))
             self.act_redo.setEnabled(on_graph and bool(self._redo))
 
@@ -823,12 +845,11 @@ class MainWindow(QMainWindow):
             self.format_dock.hide()
         elif on_graph and prev != self.GRAPH_SHEET and self._format_was_visible:
             self.format_dock.show()
-        for act in (self.act_chart_type, self.act_format, self.act_export, self.act_undo,
-                    self.act_redo, self.act_new_graph, self.act_dup_graph):
+        for act in (self.act_chart_type, self.act_format, self.act_export,
+                    self.act_new_graph, self.act_dup_graph):
             act.setEnabled(on_graph)
         self.elements_button.setEnabled(on_graph)
-        if on_graph:
-            self._update_undo_actions()
+        self._update_undo_actions()
         if index == self.DATA_SHEET:
             self.data_tab.refresh(self.dataset_combo.currentText())
 
@@ -957,6 +978,39 @@ class MainWindow(QMainWindow):
         m.addAction("New Graph", self.new_graph)
         m.exec(self.graph_bar.mapToGlobal(pos))
 
+    # -- reacting to the Data sheet --------------------------------------
+
+    def _data_edited(self, key: str) -> None:
+        self._set_dirty()
+        if key != self.dataset_combo.currentText():
+            return
+        df = self.registry.get(key)
+        cols = [str(c) for c in df.columns]
+        for c in numeric_columns(df):  # link new "<name> stdev" columns as error bars
+            err = guess_error_column(cols, c)
+            st = self.spec.series.get(c)
+            if err and (st is None or not st.error_column):
+                self.spec.series_style(c).error_column = err
+        self._dataset_changed(key, keep_selection=True)
+
+    def _dataset_added(self, key: str) -> None:
+        self._set_dirty()
+        self._updating = True
+        if self.dataset_combo.findText(key) < 0:
+            self.dataset_combo.addItem(key)
+        self._updating = False
+        if self.dataset_combo.currentText() == key or self.dataset_combo.count() == 1:
+            self.dataset_combo.setCurrentText(key)
+            self._dataset_changed(key)
+
+    def _column_renamed(self, key: str, old: str, new: str) -> None:
+        """Keep every graph pointing at a column after it is renamed."""
+        self._stash_graph()
+        for doc in self.graphs:
+            if doc.spec.get("dataset_key") == key:
+                rename_column_in_spec(doc.spec, old, new)
+        self._activate_graph(self.active_graph)
+
     # ------------------------------------------------------------------
     # Project files
     # ------------------------------------------------------------------
@@ -972,7 +1026,7 @@ class MainWindow(QMainWindow):
 
     def to_project(self) -> Project:
         self._stash_graph()
-        datasets = [DatasetRecord(key, str(ds.path or ""), ds.df)
+        datasets = [DatasetRecord(key, str(ds.path or ""), ds.df, [f.to_dict() for f in ds.functions])
                     for key, ds in self.registry.datasets.items()]
         return Project(datasets, list(self.graphs), self.active_graph)
 
@@ -1038,7 +1092,8 @@ class MainWindow(QMainWindow):
         self._render_timer.stop()
         self.registry.clear()
         for d in project.datasets:
-            self.registry.add(d.key, d.df, d.source or None)
+            self.registry.add(d.key, d.df, d.source or None,
+                              [ColumnFunction.from_dict(f) for f in d.functions])
         self.graphs = project.graphs or [GraphDoc("Graph 1", ChartSpec().to_dict())]
         self._updating = True
         self.dataset_combo.clear()
@@ -1055,6 +1110,7 @@ class MainWindow(QMainWindow):
             self._tabs_busy = False
         self.graph_bar.setTabsClosable(len(self.graphs) > 1)
         self.data_tab.refresh()
+        self.data_tab.clear_history()
         if not len(self.registry):
             self.data_label.setText("No dataset loaded")
         self._activate_graph(project.active_graph)
