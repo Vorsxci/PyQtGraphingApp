@@ -126,3 +126,48 @@ def test_new_table_and_project_keeps_functions(window, tmp_path):
         assert ds.df["Mean"].iloc[0] == pytest.approx(5.0)
     finally:
         w2.close()
+
+
+def test_function_over_a_cell_range(window, qapp):
+    from graphsuite.data_view import FunctionDialog
+
+    w, tab = window, window.data_tab
+    df = _df(w)
+    cols = tab.numeric_columns()
+    # Select B2:D3 in the table, as a user dragging across cells would.
+    from PyQt6.QtCore import QItemSelection, QItemSelectionModel
+    sel = QItemSelection(tab.model.index(1, 1), tab.model.index(2, 3))
+    tab.table.selectionModel().select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    assert tab.selection_range() == "B2:D3"
+
+    dlg = FunctionDialog(cols, list(map(str, df.columns)), n_rows=len(df),
+                         selection_range=tab.selection_range())
+    dlg.use_range.setChecked(True)
+    assert dlg.picked() == ["S1", "S2", "S3"]
+    dlg.with_sd.setChecked(False)
+    f = dlg.results()[0]
+    assert f.rows == [1, 2] and f.mode == "row"
+    tab.add_function(functions=[f])
+    mean = _df(w)[f.name]
+    assert mean.isna().tolist() == [True, False, False, True, True, True]
+    assert mean.iloc[1] == pytest.approx((74.8 + 39 + 36.2) / 3)
+
+    dlg.range_edit.setText("B2:C3")
+    dlg.range_result.setCurrentIndex(1)  # one value for the whole range
+    dlg.name.setText("Total mean")
+    dlg._name_edited = True
+    t = dlg.results()[0]
+    tab.add_function(functions=[t])
+    total = _df(w)["Total mean"]
+    assert total.iloc[1] == pytest.approx((74.8 + 39 + 47.1 + 86.5) / 4) and total.notna().sum() == 1
+
+    dlg.range_edit.setText("Z1:Z2")
+    assert dlg.picked() == [] and not dlg.ok.isEnabled() and "past the last column" in dlg.range_info.text()
+
+
+def test_insert_column_without_a_cell_goes_after_the_last_column(window):
+    tab = window.data_tab
+    n = _df(window).shape[1]
+    last = max(0, n - 1)
+    tab.insert_column(last + 1, "New")  # what "Insert Column Right" does off the cells
+    assert list(_df(window).columns)[-1] == "New"

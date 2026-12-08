@@ -66,6 +66,7 @@ from .data_loader import (
 )
 from .data_functions import ColumnFunction
 from .data_view import DataTab
+from .export_dialog import ask_export
 from .figure_canvas import FigureTab
 from .format_pane import FormatPane
 from .project import EXTENSION, DatasetRecord, GraphDoc, Project, load_project, save_project
@@ -148,6 +149,7 @@ class MainWindow(QMainWindow):
         self.data_tab.undoChanged.connect(self._update_undo_actions)
         self.data_tab.status.connect(self.render_label.setText)
         self.figure_tab = FigureTab(_GraphProvider(self))
+        self.figure_tab.settings = self.settings
         self.figure_tab.changed.connect(self._set_dirty)
         self.figure_tab.undoChanged.connect(self._update_undo_actions)
         self.figure_tab.status.connect(self.render_label.setText)
@@ -157,6 +159,15 @@ class MainWindow(QMainWindow):
         self.sheets.setDocumentMode(True)
         self.sheets.addTab(self.data_tab, "Data")
         self.sheets.addTab(splitter, "Graph")
+        # Ctrl+C on the Graph sheet copies the graph as a picture (text fields
+        # still copy their own text: they take the shortcut first).
+        self.act_copy_graph = QAction("Copy Graph as Picture", self)
+        self.act_copy_graph.setShortcut(QKeySequence.StandardKey.Copy)
+        self.act_copy_graph.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.act_copy_graph.triggered.connect(self.copy_graph)
+        splitter.addAction(self.act_copy_graph)
+        self.edit_menu.addSeparator()
+        self.edit_menu.addAction(self.act_copy_graph)
         self.sheets.addTab(self.figure_tab, "Figure")
         self.sheets.setCurrentIndex(self.GRAPH_SHEET)
         self._format_was_visible = True
@@ -320,7 +331,7 @@ class MainWindow(QMainWindow):
         quit_act = QAction("Quit", self, shortcut=QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
-        edit_menu = self.menuBar().addMenu("&Edit")
+        edit_menu = self.edit_menu = self.menuBar().addMenu("&Edit")
         edit_menu.addAction(self.act_undo)
         edit_menu.addAction(self.act_redo)
         view_menu = self.menuBar().addMenu("&View")
@@ -1215,21 +1226,46 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def export_figure(self) -> None:
+        """Export → choose file type and DPI/quality → choose where to save."""
         key = self.dataset_combo.currentText()
         if key not in self.registry:
             return
-        start = str(Path(self.settings.value("last_dir", str(Path.home()))) / f"{key}.png")
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Export figure", start,
-            "PNG image (*.png);;SVG vector (*.svg);;PDF (*.pdf)")
-        if not path:
+        spec = self.current_spec()
+        start = Path(self.settings.value("last_dir", str(Path.home()))) / key
+        got = ask_export(self, ["png", "jpg", "svg", "pdf"], start,
+                         (spec.style.figure_width_in, spec.style.figure_height_in),
+                         self.settings, "Export graph")
+        if got is None:
             return
+        path, opts = got
         try:
-            plotter.export(self.registry.get(key), self.current_spec(), path)
+            plotter.export(self.registry.get(key), spec, str(path), dpi=opts.dpi, quality=opts.quality)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Export failed", str(exc))
             return
-        self.render_label.setText(f"Exported {Path(path).name}")
+        self.render_label.setText(f"Exported {path.name}")
+
+    def copy_graph(self) -> bool:
+        """Ctrl+C on the Graph sheet: put the graph on the clipboard as a PNG."""
+        import io
+
+        from PyQt6.QtCore import QMimeData
+        from PyQt6.QtGui import QGuiApplication, QImage
+
+        key = self.dataset_combo.currentText()
+        if key not in self.registry or self.last_data is None:
+            return False
+        self.annotator.commit_text()
+        buf = io.BytesIO()
+        dpi = int(self.settings.value("export_dpi", 300))
+        plotter.export(self.registry.get(key), self.current_spec(), buf, dpi=dpi, fmt="png")
+        png = buf.getvalue()
+        mime = QMimeData()
+        mime.setData("image/png", png)  # keeps transparency for apps that read PNG
+        mime.setImageData(QImage.fromData(png, "PNG"))
+        QGuiApplication.clipboard().setMimeData(mime)
+        self.render_label.setText(f"Copied the graph as a picture ({dpi} dpi)")
+        return True
 
 
 class _GraphProvider:
