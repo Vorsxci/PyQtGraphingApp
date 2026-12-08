@@ -489,3 +489,71 @@ def test_autorecover_backup_and_restore(window, tmp_path, monkeypatch):
     w2._write_project(tmp_path / "saved.pgs")
     assert not rec.exists()  # saving removes the backup
     w2.close()
+
+
+def test_toolbars_follow_the_sheet(window):
+    w = window
+    w.show()
+    try:
+        for sheet, tb in w.sheet_toolbars.items():
+            w.sheets.setCurrentIndex(sheet)
+            assert tb.isVisible()
+            assert all(not other.isVisible() for s2, other in w.sheet_toolbars.items() if s2 != sheet)
+            assert w.act_open.isVisible() and w.act_undo.isVisible()  # shared toolbar stays
+    finally:
+        w.hide()
+
+
+def test_graph_delete_elements_and_context_menu(window):
+    from graphsuite.chart_spec import Annotation
+
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.style.title = "Growth"
+    w.spec.elements.error_bars = "custom"
+    w.spec.elements.trendline = "linear"
+    w.spec.annotations.append(Annotation(kind="text", text="note", x=0.5, y=0.5, coords="figure"))
+    w.render()
+
+    menu = w.graph_context_menu("title")
+    names = [a.text() for a in menu.actions()]
+    assert names[0] == "Format Chart Title…" and "Delete" in names and "Paste Series" in names
+    assert "Change Chart Type…" in names and "Add Chart Element" in names
+    assert not next(a for a in w.graph_context_menu("plot_area").actions()
+                    if a.text() == "Delete").isEnabled()
+
+    assert w.delete_element("title") and not w.spec.elements.chart_title
+    assert w.delete_element("legend") and w.spec.elements.legend == "none"
+    assert w.delete_element("axis_title_y") and not w.spec.elements.axis_title_y
+    assert w.delete_element("annotation:0") and not w.spec.annotations
+    assert w.delete_element("errorbars:S1") and not w.spec.series["S1"].error_bars_visible
+    assert w.delete_element("trendline:S2") and w.spec.series["S2"].trendline == "none"
+    assert not any(gid == "errorbars:S1" for gid in _gids(w))
+    assert w.delete_element("series:S3") and "S3" not in w.current_spec().y
+    assert not w.delete_element("chart_area")
+
+    # Delete key acts on the last clicked element
+    w._selected_target = "x_axis"
+    w.act_delete_element.trigger()
+    assert not w.spec.elements.axis_x
+
+
+def _gids(w):
+    ax = w.figure.axes[0]
+    return [a.get_gid() for a in [*ax.lines, *ax.collections] if a.get_gid()]
+
+
+def test_paste_series(window):
+    w = window
+    # nothing open: the paste becomes a new table, first column = X
+    assert w.paste_series("Time\tA\tB\n0\t1\t2\n1\t3\t4\n2\t5\t6\n")
+    spec = w.current_spec()
+    assert spec.x == "Time" and spec.y == ["A", "B"]
+    # pasting more columns adds series; a matching X column is skipped
+    assert w.paste_series("Time\tC\n0\t7\n1\t8\n2\t9\n3\t10\n")
+    df = w.registry.get(w.dataset_combo.currentText())
+    assert "C" in df.columns and len(df) == 4 and "Time (2)" not in df.columns
+    assert w.current_spec().y == ["A", "B", "C"]
+    # no header: generic names
+    assert w.paste_series("1\n2\n")
+    assert w.current_spec().y[-1].startswith("Series ")

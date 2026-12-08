@@ -215,6 +215,7 @@ class SeriesStyle:
     fill: str | None = None  # None -> line colour
     # Per-series extras
     error_column: str | None = None  # used when error_bars == "custom"
+    error_bars_visible: bool = True  # False after deleting this series' error bars
     trendline: str | None = None  # None -> elements.trendline
     trend_order: int = 2
     trend_period: int = 2

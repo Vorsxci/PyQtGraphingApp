@@ -6,7 +6,7 @@ pytest.importorskip("PyQt6.QtWidgets")
 
 from PyQt6.QtCore import QPointF, QRectF, QSettings  # noqa: E402
 from PyQt6.QtGui import QImage  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QToolButton  # noqa: E402
 
 from conftest import EXAMPLES  # noqa: E402
 
@@ -200,3 +200,58 @@ def test_layout_template_and_panel_labels(window):
     assert not any(isinstance(i, TextItem) for i in f.items())
     w.undo()
     assert len([i for i in f.items() if isinstance(i, TextItem) and i.panel_label]) == 3
+
+
+def test_figure_context_menu_copy_paste_flip_and_arrange(window):
+    from PyQt6.QtCore import QPoint
+
+    from graphsuite.figure_canvas import ShapeItem
+
+    f = window.figure_tab
+    texts = [a.text() for a in f.toolbar.actions()] + [
+        w.text() for w in f.toolbar.findChildren(QToolButton)]
+    assert "Paste" not in texts and "Align" in texts and "Arrange" in texts
+    assert "Bring to Front" not in texts  # now inside Arrange
+
+    a, b, c = f.add_shape("rect"), f.add_shape("ellipse"), f.add_shape("rounded")
+    f.scene.clearSelection()
+    a.setSelected(True)
+    f.restack_step(up=True)
+    assert [i for i in f.items()] == [b, a, c]
+    f.restack_step(up=False)
+    assert [i for i in f.items()] == [a, b, c]
+
+    f.flip_selected(True)
+    assert a.flip_h and a.to_dict()["flip_h"] is True
+    f.flip_selected(False)
+    assert a.flip_v
+    n = len(f.items())
+    f.copy_selected()
+    f.paste()
+    pasted = f.selected()
+    assert len(f.items()) == n + 1 and isinstance(pasted[0], ShapeItem) and pasted[0].flip_h
+    f.cut_selected()
+    assert len(f.items()) == n
+
+    # right-click on an item selects it and offers item commands
+    f.scene.clearSelection()
+    f.view.resize(800, 600)
+    f.view.centerOn(b)
+    pos = f.view.mapFromScene(b.sceneBoundingRect().center())
+    hit = f._content_item_at(QPoint(pos.x(), pos.y()))
+    menu = f.context_menu(QPoint(pos.x(), pos.y()))
+    names = [act.text() for act in menu.actions()]
+    assert hit is not None and hit.isSelected() and f.selected() == [hit] and {"Cut", "Copy", "Paste", "Delete", "Arrange", "Align",
+                                "Flip Horizontal", "Flip Vertical"} <= set(names)
+    # on empty page: insert commands
+    menu = f.context_menu(QPoint(2, 2))
+    names = [act.text() for act in menu.actions()]
+    assert not f.selected() and "Insert Graph" in names
+
+
+def test_flipped_graph_exports_to_svg(window, tmp_path):
+    f = window.figure_tab
+    item = f.add_graph(window.graphs[0].uid)
+    item.flip_h = True
+    f.export(tmp_path / "flip.svg", dpi=72)
+    assert "scale(-1 1)" in (tmp_path / "flip.svg").read_text()

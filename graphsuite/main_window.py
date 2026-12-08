@@ -22,10 +22,12 @@ import copy
 import time
 from pathlib import Path
 
+import pandas as pd
+
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PyQt6.QtCore import QSettings, QSize, Qt, QTimer
-from PyQt6.QtGui import QAction, QActionGroup, QKeySequence
+from PyQt6.QtGui import QAction, QActionGroup, QCursor, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -119,6 +121,24 @@ def _get_path(d: dict, path: str):
     return d
 
 
+def _unique(name: str, taken) -> str:
+    taken = set(taken)
+    out, n = name, 2
+    while out in taken:
+        out, n = f"{name} ({n})", n + 1
+    return out
+
+
+def _to_series(values) -> pd.Series:
+    """Pasted text -> numbers where possible (thousands separators allowed)."""
+    raw = pd.Series([v.strip() if isinstance(v, str) else v for v in values], dtype=object)
+    raw = raw.replace("", None)
+    num = pd.to_numeric(raw.astype(str).str.replace(",", "", regex=False).where(raw.notna()), errors="coerce")
+    if num.notna().sum() == raw.notna().sum():
+        return num.astype(float)
+    return raw
+
+
 class MainWindow(QMainWindow):
     def __init__(self, registry: DatasetRegistry | None = None) -> None:
         super().__init__()
@@ -134,6 +154,7 @@ class MainWindow(QMainWindow):
         self.last_data = None  # PlotData of the last successful render
         self._updating = False  # suppress renders while repopulating widgets
         self._pane_context: tuple | None = None
+        self._selected_target: str | None = None  # chart element last clicked (for Delete)
         # App-wide undo: entries are ("spec", spec-dict) or ("view", generation, old, new).
         self._undo: list[tuple] = []
         self._redo: list[tuple] = []
@@ -193,13 +214,36 @@ class MainWindow(QMainWindow):
         self.act_copy_graph.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.act_copy_graph.triggered.connect(self.copy_graph)
         splitter.addAction(self.act_copy_graph)
+        self.act_paste_series = QAction("Paste Series", self)
+        self.act_paste_series.setShortcut(QKeySequence.StandardKey.Paste)
+        self.act_paste_series.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.act_paste_series.setToolTip("Add copied columns (e.g. from Excel) to the graph as new series")
+        self.act_paste_series.triggered.connect(lambda: self.paste_series())
+        splitter.addAction(self.act_paste_series)
+        self.act_delete_element = QAction("Delete", self)
+        self.act_delete_element.setShortcuts([QKeySequence.StandardKey.Delete, QKeySequence("Backspace")])
+        self.act_delete_element.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.act_delete_element.triggered.connect(lambda: self.delete_element())
+        self.canvas.addAction(self.act_delete_element)
+        set_icon(self.act_copy_graph, "copy")
+        set_icon(self.act_paste_series, "clipboard_paste")
+        set_icon(self.act_delete_element, "delete")
         self.edit_menu.addSeparator()
         self.edit_menu.addAction(self.act_copy_graph)
+        self.edit_menu.addAction(self.act_paste_series)
         self.sheets.addTab(self.figure_tab, "Figure")
+        # each sheet's own toolbar sits next to the shared one (Open, Reload, Undo, Redo)
+        for tb in (self.data_tab.toolbar, self.figure_tab.toolbar):
+            tb.setMovable(False)
+            self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        self.sheet_toolbars = {self.DATA_SHEET: self.data_tab.toolbar,
+                               self.GRAPH_SHEET: self.graph_toolbar,
+                               self.FIGURE_SHEET: self.figure_tab.toolbar}
         self.sheets.setCurrentIndex(self.GRAPH_SHEET)
         self._format_was_visible = True
         self._last_sheet = self.GRAPH_SHEET
         self.sheets.currentChanged.connect(self._sheet_changed)
+        self._show_sheet_toolbar(self.GRAPH_SHEET)
         self.setCentralWidget(self.sheets)
         self._show_placeholder()
         self._update_title()
@@ -312,8 +356,14 @@ class MainWindow(QMainWindow):
             set_icon(act, name)
         bar.addAction(self.act_open)
         bar.addAction(self.act_reload)
-        bar.addSeparator()
-        bar.addAction(self.act_chart_type)
+        # Graph-only commands get their own toolbar, shown on the Graph sheet only
+        gbar = self.graph_toolbar = QToolBar("Graph")
+        gbar.setObjectName("GraphToolbar")
+        gbar.setMovable(False)
+        gbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        gbar.setIconSize(QSize(20, 20))
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, gbar)
+        gbar.addAction(self.act_chart_type)
         self.elements_button = QToolButton()
         self.elements_button.setText("Add Chart Element")
         set_icon(self.elements_button, "data_bar_vertical_add")
@@ -322,13 +372,14 @@ class MainWindow(QMainWindow):
         self.elements_menu = QMenu(self)
         self.elements_menu.aboutToShow.connect(self._populate_elements_menu)
         self.elements_button.setMenu(self.elements_menu)
-        bar.addWidget(self.elements_button)
-        bar.addAction(self.act_format)
+        gbar.addWidget(self.elements_button)
+        gbar.addAction(self.act_format)
         self.chart_label = QLabel()
-        self.chart_label.setStyleSheet("color: #555; padding-left: 8px;")
-        bar.addWidget(self.chart_label)
-        bar.addSeparator()
-        bar.addAction(self.act_export)
+        self.chart_label.setEnabled(False)  # greyed in light and dark mode
+        self.chart_label.setStyleSheet("padding-left: 8px;")
+        gbar.addWidget(self.chart_label)
+        gbar.addSeparator()
+        gbar.addAction(self.act_export)
 
         self.act_undo = QAction("Undo", self)
         self.act_undo.setShortcuts([QKeySequence.StandardKey.Undo])
@@ -338,9 +389,9 @@ class MainWindow(QMainWindow):
         self.act_redo.triggered.connect(self.redo)
         set_icon(self.act_undo, "arrow_undo")
         set_icon(self.act_redo, "arrow_redo")
-        bar.insertAction(self.act_chart_type, self.act_undo)
-        bar.insertAction(self.act_chart_type, self.act_redo)
-        bar.insertSeparator(self.act_chart_type)
+        bar.addSeparator()
+        bar.addAction(self.act_undo)
+        bar.addAction(self.act_redo)
         esc = QAction("Stop Tool", self, shortcut=QKeySequence("Esc"))
         esc.triggered.connect(lambda: self.tool_palette.set_active(None))
         self.addAction(esc)
@@ -850,6 +901,13 @@ class MainWindow(QMainWindow):
         self.act_click_format.setEnabled(tool is None)
 
     def _canvas_clicked(self, event) -> None:
+        if getattr(event, "button", 1) == 3 and not self.nav_toolbar.mode:  # right-click: context menu
+            self.annotator.commit_text()
+            target = plotter.hit_test(self.figure, event.x, event.y) if self.figure.axes else None
+            if target:
+                self._select_target(target)
+            QTimer.singleShot(0, lambda t=target: self.graph_context_menu(t).exec(QCursor.pos()))
+            return
         if not self.figure.axes:
             return
         if self.nav_toolbar.mode:  # zoom/pan: remember the view for undo
@@ -861,6 +919,7 @@ class MainWindow(QMainWindow):
         if not self.act_click_format.isChecked():
             return
         target = plotter.hit_test(self.figure, event.x, event.y)
+        self._selected_target = target
         if (event.dblclick and target.startswith("annotation:")
                 and self.spec.annotations[int(target.split(":")[1])].kind == "text"):
             self.annotator.edit_text(int(target.split(":")[1]))
@@ -875,6 +934,172 @@ class MainWindow(QMainWindow):
             self.selection_label.setText("Selected: " + ELEMENT_NAMES.get(target, target))
         if event.dblclick or not self.format_dock.isHidden():
             self.open_format(target)
+
+    def _select_target(self, target: str) -> None:
+        self._selected_target = target
+        self.selection_label.setText("Selected: " + self._element_name(target))
+        if not self.format_dock.isHidden():
+            self.open_format(target)
+
+    def _element_name(self, target: str | None) -> str:
+        if not target:
+            return ""
+        if target.startswith("annotation:"):
+            i = int(target.split(":")[1])
+            kind = self.spec.annotations[i].kind if i < len(self.spec.annotations) else "text"
+            return {"point": "Point Label", "text": "Text Box", "stroke": "Drawing"}.get(kind, "Annotation")
+        if target.startswith(("series:", "errorbars:", "trendline:")):
+            kind, name = target.split(":", 1)
+            nice = {"series": "Series", "errorbars": "Error Bars", "trendline": "Trendline"}[kind]
+            return f'{nice} "{name}"'
+        return ELEMENT_NAMES.get(target, target)
+
+    def can_delete(self, target: str | None) -> bool:
+        if not target or target in ("chart_area", "plot_area"):
+            return False
+        if target.startswith("series:"):
+            return target.split(":", 1)[1] in self.spec.y and self.spec.group is None
+        return True
+
+    def delete_element(self, target: str | None = None) -> bool:
+        """Delete the selected chart element, like pressing Delete in Excel: titles,
+        axes and the legend are hidden, a series is taken off the graph, and
+        point labels, text boxes and drawings are removed."""
+        target = target or self._selected_target
+        if not self.can_delete(target):
+            return False
+        s, el = self.spec, self.spec.elements
+        kind, _, name = target.partition(":")
+        if kind == "annotation":
+            i = int(name)
+            if i >= len(s.annotations):
+                return False
+            del s.annotations[i]
+        elif target == "title":
+            el.chart_title = False
+        elif target in ("axis_title_x", "axis_title_y"):
+            setattr(el, target, False)
+        elif target in ("x_axis", "y_axis"):
+            setattr(el, "axis_" + target[0], False)
+        elif target == "legend":
+            el.legend = "none"
+        elif kind == "series":
+            self._selected_target = None
+            for i in range(self.y_list.count()):
+                item = self.y_list.item(i)
+                if item.text() == name:
+                    item.setSelected(False)  # updates the mapping and redraws
+            self.selection_label.setText(f'Deleted series "{name}"')
+            return True
+        elif kind == "errorbars":
+            s.series_style(name).error_bars_visible = False
+        elif kind == "trendline":
+            s.series_style(name).trendline = "none"
+        else:
+            return False
+        self._selected_target = None
+        self.selection_label.setText(f"Deleted {self._element_name(target) or 'item'}")
+        self.render()
+        return True
+
+    def graph_context_menu(self, target: str | None) -> QMenu:
+        """Right-click menu on the graph, for the element under the mouse."""
+        m = QMenu(self)
+        if target and self.figure.axes:
+            name = self._element_name(target)
+            m.addAction(f"Format {name}…", lambda: self.open_format(target))
+            act = m.addAction("Delete", lambda: self.delete_element(target))
+            set_icon(act, "delete")
+            act.setEnabled(self.can_delete(target))
+            if target.startswith("annotation:") and self.spec.annotations[int(target.split(":")[1])].kind == "text":
+                m.addAction("Edit Text", lambda: self.annotator.edit_text(int(target.split(":")[1])))
+            m.addSeparator()
+        m.addAction(self.act_copy_graph)
+        m.addAction(self.act_paste_series)
+        m.addSeparator()
+        m.addAction(self.act_chart_type)
+        self._populate_elements_menu()
+        m.addMenu(self.elements_menu).setText("Add Chart Element")
+        m.addAction("Reset Zoom", self.nav_toolbar.home).setEnabled(bool(self.figure.axes))
+        if self.spec.annotations:
+            m.addAction("Clear Drawings and Labels", self.tool_palette.clearRequested.emit)
+        m.addSeparator()
+        m.addAction(self.act_dup_graph)
+        add = m.addAction("Add to Figure", self._add_to_figure)
+        add.setEnabled(bool(self.figure.axes))
+        m.addAction(self.act_export)
+        return m
+
+    def _add_to_figure(self) -> None:
+        self._stash_graph()
+        uid = self.graphs[self.active_graph].uid
+        self.sheets.setCurrentIndex(self.FIGURE_SHEET)
+        self.figure_tab.add_graph(uid)
+
+    def paste_series(self, text: str | None = None) -> bool:
+        """Add copied cells (tab-separated, e.g. from Excel) to the graph as new
+        series. A first row of names becomes the series names; a first column
+        named like the X column is skipped. With no data open, the pasted
+        table becomes a new dataset (first column = X)."""
+        if text is None:
+            from PyQt6.QtGui import QGuiApplication
+            text = QGuiApplication.clipboard().text()
+        rows = [ln.split("\t") for ln in (text or "").splitlines() if ln.strip()]
+        if not rows:
+            self.render_label.setText("Nothing to paste: copy some cells first")
+            return False
+        width = max(len(r) for r in rows)
+        rows = [(r + [""] * width)[:width] for r in rows]
+
+        def is_num(v: str) -> bool:
+            try:
+                float(v.replace(",", "")) if v.strip() else None
+                return True
+            except ValueError:
+                return False
+
+        header = None
+        if any(c.strip() and not is_num(c) for c in rows[0]) and len(rows) > 1:
+            header, rows = [c.strip() for c in rows[0]], rows[1:]
+        cols = list(zip(*rows))
+        key = self.dataset_combo.currentText()
+        if key not in self.registry:
+            names = header or (["X"] + [f"Series {i}" for i in range(1, width)] if width > 1 else ["Series 1"])
+            df = pd.DataFrame({_unique(names[i] or f"Column {i + 1}", names[:i]): _to_series(c)
+                               for i, c in enumerate(cols)})
+            key = "Pasted data"
+            n = 2
+            while key in self.registry:
+                key, n = f"Pasted data ({n})", n + 1
+            self.registry.add(key, df)
+            self.data_tab.refresh(key)
+            self._dataset_added(key)
+            self.render_label.setText(f"Pasted a new table: {len(df)} rows × {df.shape[1]} columns")
+            return True
+        ds = self.registry.datasets[key]
+        df = ds.df
+        start = 0
+        x = self.spec.x
+        if width > 1 and x and header and header[0] == x:
+            start = 1  # the X values: already there
+        new_names = []
+        n_rows = max(len(df), len(rows))
+        self.data_tab._push_undo(key, df.copy(), list(ds.functions))
+        df = df.reindex(range(n_rows))
+        for i in range(start, width):
+            base = (header[i] if header and header[i] else f"Series {len(self.spec.y) + len(new_names) + 1}")
+            name = _unique(base, [str(c) for c in df.columns])
+            df[name] = _to_series(cols[i]).reindex(range(n_rows))
+            new_names.append(name)
+        ds.df = df
+        self.data_tab.refresh(key)
+        self._data_edited(key)
+        for i in range(self.y_list.count()):
+            item = self.y_list.item(i)
+            if item.text() in new_names:
+                item.setSelected(True)
+        self.render_label.setText(f"Pasted {len(new_names)} series: {', '.join(new_names)}")
+        return True
 
     def _canvas_released(self, _event) -> None:
         if self._view_before is None or not self.figure.axes:
@@ -1014,7 +1239,15 @@ class MainWindow(QMainWindow):
     # Sheets (Data | Graph | Figure) and graph sub-tabs
     # ------------------------------------------------------------------
 
+    def _show_sheet_toolbar(self, index: int) -> None:
+        for i, tb in self.sheet_toolbars.items():
+            tb.setVisible(i == index)
+
+    def createPopupMenu(self):  # noqa: N802 - no "hide toolbar" menu on right-click
+        return None
+
     def _sheet_changed(self, index: int) -> None:
+        self._show_sheet_toolbar(index)
         on_graph = index == self.GRAPH_SHEET
         prev, self._last_sheet = self._last_sheet, index
         # The Format pane and chart commands only apply to the Graph sheet.
@@ -1026,7 +1259,7 @@ class MainWindow(QMainWindow):
         elif on_graph and prev != self.GRAPH_SHEET and self._format_was_visible:
             self.format_dock.show()
         for act in (self.act_chart_type, self.act_format, self.act_export,
-                    self.act_new_graph, self.act_dup_graph):
+                    self.act_new_graph, self.act_dup_graph, self.act_delete_element, self.act_paste_series):
             act.setEnabled(on_graph)
         self.elements_button.setEnabled(on_graph)
         self._update_undo_actions()

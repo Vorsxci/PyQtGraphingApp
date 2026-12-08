@@ -378,7 +378,9 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
         else:
             offset = (j - (n_ser - 1) / 2) * width
             container = bar(pos + offset, v, width, **kw)
-            if data.errors_plus is not None and not percent and name in data.errors_plus:
+            st = spec.series.get(name)
+            if data.errors_plus is not None and not percent and name in data.errors_plus \
+                    and (st is None or st.error_bars_visible):
                 err = np.vstack([data.errors_minus[name].to_numpy(dtype=float),
                                  data.errors_plus[name].to_numpy(dtype=float)])
                 if horizontal:
@@ -424,6 +426,9 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
 def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarray,
                  look: _Look, spec: ChartSpec) -> None:
     if data.errors_plus is None or name not in data.errors_plus:
+        return
+    st = spec.series.get(name)
+    if st is not None and not st.error_bars_visible:
         return
     plus = data.errors_plus[name].to_numpy(dtype=float)
     minus = data.errors_minus[name].to_numpy(dtype=float)

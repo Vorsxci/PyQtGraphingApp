@@ -17,7 +17,7 @@ Original CSV files are never written.
 from __future__ import annotations
 
 import pandas as pd
-from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
+from PyQt6.QtCore import QAbstractTableModel, QModelIndex, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QPushButton,
+    QToolBar,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -371,14 +371,31 @@ class DataTab(QWidget):
         self.combo.currentTextChanged.connect(self._show)
         self.info = QLabel()
         self.info.setStyleSheet("color: #555;")
-        new_btn = QPushButton("New Table")
-        new_btn.setToolTip("Start an empty table to type or paste data into")
-        new_btn.clicked.connect(lambda: self.new_table())
-        set_icon(new_btn, "table_add")
-        fn_btn = QPushButton("Add Function…")
-        fn_btn.setToolTip("Add a live column: Average, Stdev, SEM, Min, Max, Count… of other columns")
-        fn_btn.clicked.connect(lambda: self.add_function())
-        set_icon(fn_btn, "math_formula")
+        # Data sheet toolbar (shown in the main window's toolbar row)
+        tb = self.toolbar = QToolBar("Data")
+        tb.setObjectName("DataToolbar")
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setIconSize(QSize(20, 20))
+        for text, icon_name, tip, slot in (
+                ("New Table", "table_add", "Start an empty table to type or paste data into",
+                 lambda: self.new_table()),
+                ("Add Function…", "math_formula",
+                 "Average, Stdev, SEM, Min, Max, Count… of a range, into the selected cell",
+                 lambda: self.add_function()),
+                (None, None, None, None),
+                ("Insert Row", "table_insert_row", "Insert a row below the selected cell",
+                 self._toolbar_insert_row),
+                ("Insert Column", "table_insert_column", "Insert a column right of the selected cell",
+                 self._toolbar_insert_column),
+                ("Delete Rows", "table_delete_row", "Delete the selected rows", self._toolbar_delete_rows),
+                ("Delete Columns", "table_delete_column", "Delete the selected columns",
+                 self._toolbar_delete_cols)):
+            if text is None:
+                tb.addSeparator()
+                continue
+            act = tb.addAction(text, slot)
+            act.setToolTip(tip)
+            set_icon(act, icon_name)
 
         self.model = DataFrameModel()
         self.model.editor = self.edit_cell
@@ -407,8 +424,6 @@ class DataTab(QWidget):
         top = QHBoxLayout()
         top.addWidget(QLabel("Dataset"))
         top.addWidget(self.combo)
-        top.addWidget(new_btn)
-        top.addWidget(fn_btn)
         top.addWidget(self.info, 1)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
@@ -877,6 +892,31 @@ class DataTab(QWidget):
             info.setEnabled(False)
             m.addAction("Edit Function…", lambda: self.edit_function(row, col))
             m.addAction("Convert to Values", lambda: self.convert_to_values(row, col))
+
+    # toolbar: act on the current cell, or at the end when nothing is selected
+    def _current(self) -> tuple[int, int] | None:
+        if self.dataset is None:
+            return None
+        idx = self.table.currentIndex()
+        if idx.isValid():
+            return idx.row(), idx.column()
+        return len(self.dataset.df) - 1, self.dataset.df.shape[1] - 1
+
+    def _toolbar_insert_row(self) -> None:
+        if (rc := self._current()) is not None:
+            self.insert_rows(rc[0] + 1)
+
+    def _toolbar_insert_column(self) -> None:
+        if (rc := self._current()) is not None:
+            self.insert_column(rc[1] + 1)
+
+    def _toolbar_delete_rows(self) -> None:
+        if self.dataset is not None and self.table.currentIndex().isValid():
+            self.delete_rows(self._selected_rows(self.table.currentIndex().row()))
+
+    def _toolbar_delete_cols(self) -> None:
+        if self.dataset is not None and self.table.currentIndex().isValid():
+            self.delete_columns(self._selected_cols(self.table.currentIndex().column()))
 
     def _cell_menu(self, pos) -> None:
         if self.dataset is None:

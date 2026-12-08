@@ -14,6 +14,7 @@ and font sizes are the real printed sizes.
 from __future__ import annotations
 
 import base64
+import json
 import math
 import re
 from pathlib import Path
@@ -22,6 +23,7 @@ from PyQt6.QtCore import (
     QBuffer,
     QByteArray,
     QIODevice,
+    QMimeData,
     QPointF,
     QRectF,
     QSize,
@@ -128,6 +130,7 @@ class PageItem(QGraphicsRectItem):
 class FigureView(QGraphicsView):
     released = pyqtSignal()
     filesDropped = pyqtSignal(list)
+    menuRequested = pyqtSignal(object, object)  # view pos, global pos
 
     def __init__(self, scene: FigureScene) -> None:
         super().__init__(scene)
@@ -155,6 +158,13 @@ class FigureView(QGraphicsView):
         f = 0.94 * min(vp.width() / rect.width(), vp.height() / rect.height())
         self.set_zoom(f)
         self.centerOn(rect.center())
+
+    def contextMenuEvent(self, e) -> None:  # noqa: N802
+        item = self.itemAt(e.pos())
+        if isinstance(item, TextItem) and item.textInteractionFlags() != Qt.TextInteractionFlag.NoTextInteraction:
+            super().contextMenuEvent(e)  # typing in a text box: its own Cut/Copy/Paste menu
+            return
+        self.menuRequested.emit(e.pos(), e.globalPos())
 
     def wheelEvent(self, e) -> None:  # noqa: N802
         if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -210,6 +220,7 @@ class BoxItem(QGraphicsObject):
     def __init__(self, w: float = 100, h: float = 70) -> None:
         super().__init__()
         self.w, self.h = float(w), float(h)
+        self.flip_h = self.flip_v = False
         self._drag = None
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
                       | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
@@ -251,7 +262,16 @@ class BoxItem(QGraphicsObject):
         raise NotImplementedError
 
     def paint(self, p: QPainter, _opt, _widget=None) -> None:
-        self.paint_content(p, self.rect())
+        if self.flip_h or self.flip_v:
+            p.save()
+            c = self.rect().center()
+            p.translate(c)
+            p.scale(-1 if self.flip_h else 1, -1 if self.flip_v else 1)
+            p.translate(-c)
+            self.paint_content(p, self.rect())
+            p.restore()
+        else:
+            self.paint_content(p, self.rect())
         scene = self.scene()
         if self.isSelected() and not (scene and scene.exporting):
             px = scene.px if scene else 1.0
@@ -322,8 +342,13 @@ class BoxItem(QGraphicsObject):
 
     # data -------------------------------------------------------------
     def base_dict(self) -> dict:
-        return {"type": self.kind, "x": round(self.pos().x(), 3), "y": round(self.pos().y(), 3),
-                "w": round(self.w, 3), "h": round(self.h, 3)}
+        d = {"type": self.kind, "x": round(self.pos().x(), 3), "y": round(self.pos().y(), 3),
+             "w": round(self.w, 3), "h": round(self.h, 3)}
+        if self.flip_h:
+            d["flip_h"] = True
+        if self.flip_v:
+            d["flip_v"] = True
+        return d
 
 
 class GraphItem(BoxItem):
@@ -647,6 +672,7 @@ def item_from_dict(d: dict):
     else:
         return None
     item.setPos(d["x"], d["y"])
+    item.flip_h, item.flip_v = bool(d.get("flip_h")), bool(d.get("flip_v"))
     return item
 
 
@@ -681,6 +707,7 @@ class FigureTab(QWidget):
         self._loading = False
 
         self._build_toolbar()
+        self.view.menuRequested.connect(lambda pos, gpos: self.context_menu(pos).exec(gpos))
         self.panel_host = QScrollArea()
         self.panel_host.setWidgetResizable(True)
         self.panel_host.setMinimumWidth(290)
@@ -698,6 +725,8 @@ class FigureTab(QWidget):
         for keys, slot in ((QKeySequence.StandardKey.Delete, self.delete_selected),
                            (QKeySequence("Backspace"), self.delete_selected),
                            (QKeySequence.StandardKey.Paste, self.paste),
+                           (QKeySequence.StandardKey.Copy, self.copy_selected),
+                           (QKeySequence.StandardKey.Cut, self.cut_selected),
                            (QKeySequence("Ctrl+D"), self.duplicate_selected),
                            (QKeySequence.StandardKey.SelectAll, self.select_all)):
             a = QAction(self)
@@ -713,7 +742,8 @@ class FigureTab(QWidget):
     # ------------------------------------------------------------------
 
     def _build_toolbar(self) -> None:
-        tb = self.toolbar = QToolBar()
+        tb = self.toolbar = QToolBar("Figure")
+        tb.setObjectName("FigureToolbar")
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.setIconSize(QSize(20, 20))
         self.graph_button = QToolButton()
@@ -740,16 +770,52 @@ class FigureTab(QWidget):
         m.addAction("Arrow", lambda: self.add_line(arrow=True))
         shapes.setMenu(m)
         tb.addWidget(shapes)
-        set_icon(tb.addAction("Paste", self.paste), "clipboard_paste")
         tb.addSeparator()
-        arrange = QToolButton()
-        arrange.setText("Arrange")
-        set_icon(arrange, "align_left")
-        arrange.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        arrange.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        m = QMenu(self)
+        align = QToolButton()
+        align.setText("Align")
+        set_icon(align, "align_left")
+        align.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        align.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.act_align_page = QAction("Align to Page", self, checkable=True)
         self.act_align_page.setToolTip("Align to the page instead of to each other")
+        align.setMenu(self._align_menu())
+        tb.addWidget(align)
+        arrange = QToolButton()
+        arrange.setText("Arrange")
+        set_icon(arrange, "position_to_front")
+        arrange.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        arrange.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        arrange.setMenu(self._arrange_menu())
+        tb.addWidget(arrange)
+        labels = QToolButton()
+        labels.setText("Panel Labels")
+        set_icon(labels, "text_case_title")
+        labels.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        labels.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(self)
+        for style in PANEL_STYLES:
+            m.addAction(" ".join(_panel_text(style, i) for i in range(3)) + " …",
+                        lambda st=style: self.add_panel_labels(st))
+        m.addSeparator()
+        m.addAction("Remove Panel Labels", self.remove_panel_labels)
+        labels.setMenu(m)
+        tb.addWidget(labels)
+        tb.addSeparator()
+        set_icon(tb.addAction("Delete", self.delete_selected), "delete")
+        tb.addSeparator()
+        for text, tip, name, slot in (
+                ("−", "Zoom out", "zoom_out", lambda: self.view.set_zoom(self.view.zoom() / 1.25)),
+                ("Fit", "Fit the page in the window", "zoom_fit", self.zoom_fit),
+                ("+", "Zoom in", "zoom_in", lambda: self.view.set_zoom(self.view.zoom() * 1.25))):
+            act = tb.addAction(text, slot)
+            act.setToolTip(tip)
+            set_icon(act, name)
+            tb.widgetForAction(act).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        tb.addSeparator()
+        set_icon(tb.addAction("Export Figure…", self.export_dialog), "arrow_export_up")
+
+    def _align_menu(self, parent=None) -> QMenu:
+        m = QMenu("Align", parent or self)
         for label, mode in (("Align Left", "left"), ("Align Center", "hcenter"), ("Align Right", "right"),
                             (None, None), ("Align Top", "top"), ("Align Middle", "vcenter"),
                             ("Align Bottom", "bottom")):
@@ -768,36 +834,72 @@ class FigureTab(QWidget):
         for rows, cols in ((1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (2, 2), (2, 3), (3, 2), (3, 3)):
             grid.addAction(f"{rows} row{'s' if rows > 1 else ''} × {cols} column{'s' if cols > 1 else ''}",
                            lambda r=rows, c=cols: self.arrange_grid(r, c))
-        arrange.setMenu(m)
-        tb.addWidget(arrange)
-        labels = QToolButton()
-        labels.setText("Panel Labels")
-        set_icon(labels, "text_case_title")
-        labels.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        labels.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        return m
+
+    def _arrange_menu(self, parent=None) -> QMenu:
+        m = QMenu("Arrange", parent or self)
+        for text, icon_name, slot in (
+                ("Bring Forward", "position_forward", lambda: self.restack_step(up=True)),
+                ("Send Backward", "position_backward", lambda: self.restack_step(up=False)),
+                ("Bring to Front", "position_to_front", lambda: self.restack(front=True)),
+                ("Send to Back", "position_to_back", lambda: self.restack(front=False))):
+            set_icon(m.addAction(text, slot), icon_name)
+        return m
+
+    def context_menu(self, view_pos) -> QMenu:
+        """The right-click menu for the page position ``view_pos`` (selects what was clicked)."""
+        item = self._content_item_at(view_pos)
+        if item is not None and not item.isSelected():
+            self.scene.clearSelection()
+            item.setSelected(True)
+        elif item is None:
+            self.scene.clearSelection()
+        sel = self.selected()
+        has_sel = bool(sel)
         m = QMenu(self)
-        for style in PANEL_STYLES:
-            m.addAction(" ".join(_panel_text(style, i) for i in range(3)) + " …",
-                        lambda st=style: self.add_panel_labels(st))
+        for text, icon_name, slot, enabled in (
+                ("Cut", "cut", self.cut_selected, has_sel),
+                ("Copy", "copy", self.copy_selected, has_sel),
+                ("Paste", "clipboard_paste", self.paste, True),
+                ("Duplicate", None, self.duplicate_selected, has_sel),
+                ("Delete", "delete", self.delete_selected, has_sel)):
+            act = m.addAction(text, slot)
+            act.setEnabled(enabled)
+            if icon_name:
+                set_icon(act, icon_name)
         m.addSeparator()
-        m.addAction("Remove Panel Labels", self.remove_panel_labels)
-        labels.setMenu(m)
-        tb.addWidget(labels)
-        tb.addSeparator()
-        set_icon(tb.addAction("Bring to Front", lambda: self.restack(front=True)), "position_to_front")
-        set_icon(tb.addAction("Send to Back", lambda: self.restack(front=False)), "position_to_back")
-        set_icon(tb.addAction("Delete", self.delete_selected), "delete")
-        tb.addSeparator()
-        for text, tip, name, slot in (
-                ("−", "Zoom out", "zoom_out", lambda: self.view.set_zoom(self.view.zoom() / 1.25)),
-                ("Fit", "Fit the page in the window", "zoom_fit", self.zoom_fit),
-                ("+", "Zoom in", "zoom_in", lambda: self.view.set_zoom(self.view.zoom() * 1.25))):
-            act = tb.addAction(text, slot)
-            act.setToolTip(tip)
-            set_icon(act, name)
-            tb.widgetForAction(act).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        tb.addSeparator()
-        set_icon(tb.addAction("Export Figure…", self.export_dialog), "arrow_export_up")
+        m.addMenu(self._arrange_menu(m)).setEnabled(has_sel)
+        m.addMenu(self._align_menu(m)).setEnabled(has_sel)
+        flippable = any(isinstance(i, (BoxItem, LineItem)) for i in sel)
+        for text, icon_name, horizontal in (("Flip Horizontal", "flip_horizontal", True),
+                                            ("Flip Vertical", "flip_vertical", False)):
+            act = m.addAction(text, lambda h=horizontal: self.flip_selected(h))
+            set_icon(act, icon_name)
+            act.setEnabled(flippable)
+        graphs = [i for i in sel if isinstance(i, GraphItem)]
+        if len(graphs) == 1 and graphs[0].svg:
+            m.addSeparator()
+            m.addAction("Edit This Graph", lambda: self.editGraph.emit(graphs[0].uid))
+        if not has_sel:
+            m.addSeparator()
+            ins = m.addMenu("Insert Graph")
+            for uid, name in self.provider.graphs():
+                ins.addAction(name, lambda u=uid: self.add_graph(u))
+            ins.setEnabled(bool(self.provider.graphs()))
+            m.addAction("Image…", self.insert_image_dialog)
+            m.addAction("Text", lambda: self.add_text())
+            m.addAction("Fit Page to Content", self.fit_page_to_content)
+        m.addSeparator()
+        m.addAction("Select All", self.select_all)
+        return m
+
+    def _content_item_at(self, view_pos):
+        for it in self.view.items(view_pos):
+            while it.parentItem() is not None:
+                it = it.parentItem()
+            if isinstance(it, (BoxItem, LineItem, TextItem)):
+                return it
+        return None
 
     def _fill_graph_menu(self) -> None:
         self.graph_menu.clear()
@@ -897,6 +999,8 @@ class FigureTab(QWidget):
         md = QGuiApplication.clipboard().mimeData()
         if md is None:
             return
+        if md.hasFormat(self.CLIP_MIME) and self._paste_items(md.data(self.CLIP_MIME)):
+            return
         if md.hasImage():
             img = QImage(md.imageData())
             if not img.isNull():
@@ -951,6 +1055,119 @@ class FigureTab(QWidget):
             if isinstance(new, TextItem):
                 new.editingFinished.connect(self._commit)
         self.refresh_graphs()
+        self._commit()
+
+    CLIP_MIME = "application/x-publigraph-figure-items"
+
+    def copy_selected(self) -> None:
+        """Copy the selection: as items (to paste here) and as a picture (for other apps)."""
+        sel = self.selected()
+        if not sel:
+            return
+        md = QMimeData()
+        md.setData(self.CLIP_MIME, QByteArray(json.dumps([i.to_dict() for i in sel]).encode("utf-8")))
+        rect = QRectF()
+        for i in sel:
+            rect = rect.united(self.item_rect(i))
+        img = self._render_items(sel, rect)
+        if img is not None:
+            md.setImageData(img)
+        QGuiApplication.clipboard().setMimeData(md)
+        self.status.emit(f"Copied {len(sel)} item{'s' if len(sel) != 1 else ''}")
+
+    def cut_selected(self) -> None:
+        if self.selected():
+            self.copy_selected()
+            self.delete_selected()
+
+    def _render_items(self, items, rect: QRectF, scale: float = 300 / 72):
+        if rect.isEmpty():
+            return None
+        others = [i for i in self.items() if i not in items and i.isVisible()]
+        for i in others:
+            i.setVisible(False)
+        page_visible = self.page.isVisible()
+        self.page.setVisible(False)
+        was = [i.isSelected() for i in items]
+        for i in items:
+            i.setSelected(False)
+        self.scene.exporting = True
+        try:
+            img = QImage(max(1, round(rect.width() * scale)), max(1, round(rect.height() * scale)),
+                         QImage.Format.Format_ARGB32)
+            img.fill(Qt.GlobalColor.transparent)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self.scene.render(p, QRectF(0, 0, img.width(), img.height()), rect)
+            p.end()
+        finally:
+            self.scene.exporting = False
+            for i in others:
+                i.setVisible(True)
+            self.page.setVisible(page_visible)
+            for i, was_sel in zip(items, was):
+                i.setSelected(was_sel)
+        return img
+
+    def _paste_items(self, data) -> bool:
+        try:
+            dicts = json.loads(bytes(data).decode("utf-8"))
+        except ValueError:
+            return False
+        self.scene.clearSelection()
+        added = 0
+        for d in dicts:
+            for k in ("x", "y", "x1", "y1", "x2", "y2"):
+                if k in d:
+                    d[k] += 12
+            new = item_from_dict(d)
+            if new is None:
+                continue
+            self.scene.addItem(new)
+            new.setZValue(self._top_z() + 1)
+            new.setSelected(True)
+            if isinstance(new, TextItem):
+                new.editingFinished.connect(self._commit)
+            added += 1
+        if added:
+            self.refresh_graphs()
+            self._commit()
+        return bool(added)
+
+    def flip_selected(self, horizontal: bool) -> None:
+        changed = False
+        for i in self.selected():
+            if isinstance(i, BoxItem):
+                if horizontal:
+                    i.flip_h = not i.flip_h
+                else:
+                    i.flip_v = not i.flip_v
+                i.update()
+                changed = True
+            elif isinstance(i, LineItem):
+                i.prepareGeometryChange()
+                if horizontal:
+                    i.p1, i.p2 = QPointF(i.p2.x(), i.p1.y()), QPointF(i.p1.x(), i.p2.y())
+                else:
+                    i.p1, i.p2 = QPointF(i.p1.x(), i.p2.y()), QPointF(i.p2.x(), i.p1.y())
+                i.update()
+                changed = True
+        if changed:
+            self._commit()
+
+    def restack_step(self, up: bool) -> None:
+        """Bring Forward / Send Backward: move the selection one step past its neighbour."""
+        sel = self.selected()
+        if not sel:
+            return
+        order = self.items()
+        steps = range(len(order) - 2, -1, -1) if up else range(1, len(order))
+        for k in steps:
+            j = k + 1 if up else k - 1
+            if order[k] in sel and order[j] not in sel:
+                order[k], order[j] = order[j], order[k]
+        for z, i in enumerate(order):
+            i.setZValue(z)
         self._commit()
 
     def restack(self, front: bool) -> None:
@@ -1376,7 +1593,13 @@ class FigureTab(QWidget):
         for n, item in enumerate(items):
             if isinstance(item, GraphItem):
                 if item.svg:
-                    out.append(_nested_svg(item.svg, item.pos().x(), item.pos().y(), item.w, item.h, n))
+                    svg = _nested_svg(item.svg, item.pos().x(), item.pos().y(), item.w, item.h, n)
+                    if item.flip_h or item.flip_v:
+                        cx, cy = item.pos().x() + item.w / 2, item.pos().y() + item.h / 2
+                        sx, sy = (-1 if item.flip_h else 1), (-1 if item.flip_v else 1)
+                        svg = (f'<g transform="translate({cx:.3f} {cy:.3f}) scale({sx} {sy}) '
+                               f'translate({-cx:.3f} {-cy:.3f})">{svg}</g>')
+                    out.append(svg)
                 continue
             out.append(f'<g id="item{n}">{self._qt_svg_fragment(item, items)}</g>')
         out.append("</svg>")
