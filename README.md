@@ -68,7 +68,11 @@ The chart tools follow Excel's layout:
 | Zoom / pan | matplotlib toolbar above the chart (turn the tool off again to click-select) |
 | Export | **Export…** or `Ctrl+E` → PNG (300 dpi), SVG (editable text) or PDF (embedded fonts). The export size is set under *Format Chart Area › Size* |
 
+| Read and mark up the chart | **Tools** row under *Summarize*: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click inside or around the chart to add text, click it again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Undo* (`Ctrl+Z`) and *Clear* remove them; `Esc` puts the tool down. Everything added is saved in the chart and exported. Click an annotation with no tool active to restyle or delete it in the Format pane |
+
 Untick **Live update** for big files and press **Render** when ready.
+
+![Tools: pinned point values, text and highlighter](docs/screenshot-tools.png)
 
 **Error bars from your own columns.** If the CSV has columns such as
 `S1 stdev`, `S1_sd` or `SEM S1` next to `S1`, they are linked to that series
@@ -126,6 +130,7 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/format_pane.py` | The Format pane | yes |
 | `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
 | `graphsuite/widgets.py` | Collapsible sections, colour picker | yes |
+| `graphsuite/tools.py` | Tools row (crosshair, text, pen) and their mouse handling | yes |
 | `graphsuite/app.py` | Entry point, app icon, error dialog | yes |
 | `packaging/` | PyInstaller spec, launcher script, icon generator (`build_exe.bat` drives them) | n/a |
 

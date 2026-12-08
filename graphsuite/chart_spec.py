@@ -222,6 +222,32 @@ class SeriesStyle:
     trend_show_r2: bool = False
 
 
+ANNOTATION_KINDS: tuple[str, ...] = ("point", "text", "stroke")
+
+
+@dataclass
+class Annotation:
+    """Something the user added on top of the chart with the drawing tools.
+
+    ``coords`` is ``"data"`` (moves with the axes, e.g. a label on a point)
+    or ``"figure"`` (0..1 across the whole figure, e.g. a note in a margin).
+    """
+
+    kind: str = "text"  # "point" (pinned x/y readout) | "text" | "stroke" (pen)
+    x: float = 0.0
+    y: float = 0.0
+    coords: str = "data"
+    text: str = ""
+    series: str | None = None  # for "point": the series it belongs to
+    points: list[list[float]] = field(default_factory=list)  # for "stroke"
+    color: str | None = None  # None -> black (text/pen) or series colour (point)
+    size: float | None = None  # font size; None -> chart font size
+    bold: bool = False
+    box: bool = False  # draw a box behind text
+    width: float = 2.0  # pen width (pt)
+    alpha: float = 1.0  # < 1 for the highlighter
+
+
 @dataclass
 class ChartSpec:
     """Everything needed to draw one chart, independent of any GUI."""
@@ -241,6 +267,7 @@ class ChartSpec:
     x_axis: AxisOptions = field(default_factory=AxisOptions)
     y_axis: AxisOptions = field(default_factory=AxisOptions)
     series: dict[str, SeriesStyle] = field(default_factory=dict)
+    annotations: list[Annotation] = field(default_factory=list)
 
     # -- helpers -----------------------------------------------------------
 
@@ -267,6 +294,11 @@ class ChartSpec:
                 k: SeriesStyle(**_filter(SeriesStyle, v)) if isinstance(v, dict) else v
                 for k, v in kwargs["series"].items()
             }
+        if isinstance(kwargs.get("annotations"), list):
+            kwargs["annotations"] = [
+                Annotation(**_filter(Annotation, a)) if isinstance(a, dict) else a
+                for a in kwargs["annotations"]
+            ]
         if isinstance(kwargs.get("y"), str):
             kwargs["y"] = [kwargs["y"]]
         return cls(**kwargs)

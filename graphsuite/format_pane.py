@@ -102,6 +102,14 @@ class FormatPane(QWidget):
             self.target_combo.addItem(label, key)
         for name in self.series_names:
             self.target_combo.addItem(f'Series "{name}"', f"series:{name}")
+        for i, a in enumerate(spec.annotations):
+            if a.kind == "text":
+                label = f'Text "{a.text.splitlines()[0][:20] if a.text else ""}"'
+            elif a.kind == "point":
+                label = f"Point label ({a.series})"
+            else:
+                label = f"Pen stroke {i + 1}"
+            self.target_combo.addItem(label, f"annotation:{i}")
         self._building = False
         self.select(current or "chart_area", rebuild_always=True)
 
@@ -160,6 +168,9 @@ class FormatPane(QWidget):
         elif target.startswith("series:"):
             self.title.setText("Format Data Series")
             self._build_series(target.split(":", 1)[1])
+        elif target.startswith("annotation:"):
+            self.title.setText("Format Annotation")
+            self._build_annotation(int(target.split(":", 1)[1]))
         self._lay.addStretch(1)
         if self._open_section and self._open_section in self._sections:
             for name, sec in self._sections.items():
@@ -413,3 +424,34 @@ class FormatPane(QWidget):
                     lambda v: setattr(st, "trend_show_equation", v))
         self._check(sec, "Display R-squared on chart", lambda: st.trend_show_r2,
                     lambda v: setattr(st, "trend_show_r2", v))
+
+    def _build_annotation(self, index: int) -> None:
+        if index >= len(self.spec.annotations):
+            return
+        a = self.spec.annotations[index]
+        fs = self.spec.style.font_size
+        if a.kind in ("text", "point"):
+            sec = self._section("Text")
+            self._text(sec, "Text", lambda: a.text, lambda v: setattr(a, "text", v),
+                       "(x, y) value" if a.kind == "point" else "")
+            self._spin(sec, "Size", 0, 72, 0.5, lambda: a.size or 0,
+                       lambda v: setattr(a, "size", v or None), " pt", 1).setSpecialValueText(
+                           f"Auto ({fs:g} pt)")
+            self._color(sec, "Color", lambda: a.color, lambda c: setattr(a, "color", c),
+                        "#000000")
+            self._check(sec, "Bold", lambda: a.bold, lambda v: setattr(a, "bold", v))
+            if a.kind == "text":
+                self._check(sec, "Box around text", lambda: a.box, lambda v: setattr(a, "box", v))
+        else:
+            sec = self._section("Pen")
+            self._color(sec, "Color", lambda: a.color, lambda c: setattr(a, "color", c or "#000000"),
+                        allow_auto=False)
+            self._spin(sec, "Width", 0.5, 40, 0.5, lambda: a.width,
+                       lambda v: setattr(a, "width", v), " pt")
+            self._spin(sec, "Transparency", 0, 95, 5, lambda: (1 - a.alpha) * 100,
+                       lambda v: setattr(a, "alpha", 1 - v / 100), " %", 0)
+        from PyQt6.QtWidgets import QPushButton
+
+        delete = QPushButton("Delete")
+        delete.clicked.connect(lambda: (self.spec.annotations.remove(a), self._emit()))
+        sec.add_row("", delete)

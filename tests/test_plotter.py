@@ -183,3 +183,49 @@ def test_render_png_thumbnail(reps):
     spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="Time", y=["S1"])
     png = plotter.render_png(reps, spec, 120, 80)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_annotations_draw_export_and_keep_axis_range(reps, tmp_path):
+    from graphsuite.chart_spec import Annotation
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Straight Lines",
+                     x="Time", y=["S1", "S2"])
+    before = plotter.render(reps, spec).axes[0].get_ylim()
+    spec.annotations = [
+        Annotation(kind="point", series="S2", x=120, y=88),
+        Annotation(kind="text", x=150, y=95, text="far away note", box=True),
+        Annotation(kind="text", x=0.02, y=0.02, coords="figure", text="n = 3"),
+        Annotation(kind="stroke", points=[[50, -100], [200, 900]], width=8, alpha=0.4),
+    ]
+    fig = plotter.render(reps, spec)
+    ax = fig.axes[0]
+    assert ax.get_ylim() == before  # annotations never rescale the axes
+    texts = {t.get_gid(): t.get_text() for t in ax.texts}
+    assert texts["annotation:0"] == "(120, 88)"
+    assert texts["annotation:1"] == "far away note" and texts["annotation:2"] == "n = 3"
+    assert any(ln.get_gid() == "annotation:3" for ln in ax.lines)
+    fig.canvas.draw()
+    bb = [t for t in ax.texts if t.get_gid() == "annotation:1"][0].get_window_extent()
+    assert plotter.hit_test(fig, (bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2) == "annotation:1"
+    out = tmp_path / "a.svg"
+    plotter.export(reps, spec, str(out))
+    svg = out.read_text()
+    assert "far away note" in svg and "(120, 88)" in svg
+
+
+def test_nearest_point_snaps_to_points_and_reads_curves(reps):
+    from graphsuite.transforms import prepare
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Straight Lines",
+                     x="Time", y=["S1", "S2"])
+    fig = plotter.render(reps, spec)
+    fig.canvas.draw()
+    ax, data = fig.axes[0], prepare(reps, spec)
+    assert plotter.nearest_point(fig, *ax.transData.transform((120, 88)), data, spec) == ("S2", 120.0, 88.0)
+    name, x, y = plotter.nearest_point(fig, *ax.transData.transform((90, 62.5)), data, spec)
+    assert name == "S2" and x == pytest.approx(90, abs=3) and y == pytest.approx(62.5, abs=3)
+    assert plotter.nearest_point(fig, *ax.transAxes.transform((0.03, 0.99)), data, spec) is None
+
+
+def test_point_label_uses_category_names(wide_df):
+    from graphsuite.transforms import prepare
+    data = prepare(wide_df, ChartSpec(x="month", y=["north"]))
+    assert plotter.format_point_label(2.0, 15.0, data) == "(Mar, 15)"
