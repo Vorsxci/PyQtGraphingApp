@@ -272,6 +272,19 @@ class MainWindow(QMainWindow):
         self.canvas.mpl_connect("button_press_event", self._canvas_clicked)
         self.canvas.mpl_connect("button_release_event", self._canvas_released)
         self.nav_toolbar = NavigationToolbar2QT(self.canvas, self)
+        # "Fit to Figure" sits right after matplotlib's Zoom button
+        self.act_fit = QAction("Fit to Figure", self)
+        self.act_fit.setToolTip("Fit to Figure: resize the plot to fit the chart and pull "
+                                "moved titles and the legend back inside")
+        self.act_fit.triggered.connect(self.fit_to_figure)
+        set_icon(self.act_fit, "zoom_fit")
+        zoom = self.nav_toolbar._actions.get("zoom")  # noqa: SLF001
+        after = self.nav_toolbar.actions()
+        nxt = after[after.index(zoom) + 1] if zoom in after and after.index(zoom) + 1 < len(after) else None
+        if nxt is not None:
+            self.nav_toolbar.insertAction(nxt, self.act_fit)
+        else:
+            self.nav_toolbar.addAction(self.act_fit)
 
         # Graph sub-tabs: one per graph, with a "+" button to add another.
         self.graph_bar = QTabBar()
@@ -1057,6 +1070,7 @@ class MainWindow(QMainWindow):
         self._populate_elements_menu()
         m.addMenu(self.elements_menu).setText("Add Chart Element")
         m.addAction("Reset Zoom", self.nav_toolbar.home).setEnabled(bool(self.figure.axes))
+        m.addAction(self.act_fit)
         if self.spec.annotations:
             m.addAction("Clear Drawings and Labels", self.tool_palette.clearRequested.emit)
         m.addSeparator()
@@ -1611,6 +1625,10 @@ class MainWindow(QMainWindow):
             return
         if self.live_check.isChecked():
             self._render_timer.start()
+
+    def fit_to_figure(self) -> None:
+        if self.figure.axes:
+            self.selection.fit_to_figure()
 
     def render(self) -> None:
         if self._updating or not hasattr(self, "render_label"):

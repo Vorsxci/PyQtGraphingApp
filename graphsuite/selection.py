@@ -391,6 +391,36 @@ class SelectionController:
             or (target == "plot_area" and s.plot_rect)
             or (a is not None and a.kind == "point" and (a.dx is not None or a.box_width or a.box_height)))
 
+    def fit_to_figure(self) -> None:
+        """Fit the chart back inside the figure ("Fit to Figure").
+
+        The plot area goes back to automatic size, and any dragged title, axis
+        title or legend that sticks out of the figure is pulled back inside it.
+        The layout then makes room around the moved titles again.
+        """
+        s, el = self.spec.style, self.spec.elements
+        s.plot_rect = None
+        self.w.render()
+        fig = self.fig.bbox
+        pad = 2.0 * self.fig.dpi / 72.0
+        moved = [t for t, xy in (("title", s.title_xy), ("axis_title_x", s.xlabel_xy),
+                                 ("axis_title_y", s.ylabel_xy), ("legend", el.legend_xy)) if xy]
+        changed = False
+        for target in moved:
+            box = self.bbox(target)
+            if box is None:
+                continue
+            dx = dy = 0.0
+            if box.width + 2 * pad < fig.width:
+                dx = max(0.0, fig.x0 + pad - box.x0) or min(0.0, fig.x1 - pad - box.x1)
+            if box.height + 2 * pad < fig.height:
+                dy = max(0.0, fig.y0 + pad - box.y0) or min(0.0, fig.y1 - pad - box.y1)
+            if dx or dy:
+                self.apply(target, box, box.translated(dx, dy))
+                changed = True
+        if changed:
+            self.w.render()
+
     def reset_layout(self, target: str) -> None:
         """Put a moved/resized element back where the chart would place it."""
         s, el = self.spec.style, self.spec.elements
