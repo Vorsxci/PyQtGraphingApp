@@ -355,3 +355,28 @@ def test_project_save_and_open_round_trip(window, tmp_path, qapp):
         assert len(w2.registry) == 0 and len(w2.graphs) == 1
     finally:
         w2.close()
+
+
+def test_copy_graph_to_clipboard_and_export_options(window, tmp_path, qapp):
+    from PyQt6.QtGui import QGuiApplication
+
+    from graphsuite import plotter
+    from graphsuite.export_dialog import ExportDialog
+
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    assert w.copy_graph()
+    md = QGuiApplication.clipboard().mimeData()
+    assert md.hasImage() and bytes(md.data("image/png")).startswith(b"\x89PNG")
+    assert w.act_copy_graph.shortcut().toString() == "Ctrl+C"
+
+    dlg = ExportDialog(["png", "jpg", "svg", "pdf"], (6.4, 4.0))
+    dlg.fmt.setCurrentIndex(dlg.fmt.findData("jpg"))
+    dlg.dpi.setValue(600)
+    assert dlg.quality.isEnabled() and "3,840" in dlg.pixels.text()
+    dlg.fmt.setCurrentIndex(dlg.fmt.findData("svg"))
+    assert not dlg.dpi.isEnabled()
+
+    out = tmp_path / "g.jpg"
+    plotter.export(w.registry.get("replicate_timecourse"), w.current_spec(), str(out), dpi=100, quality=70)
+    assert out.read_bytes()[:2] == b"\xff\xd8"

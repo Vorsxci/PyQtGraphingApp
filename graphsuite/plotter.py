@@ -110,19 +110,28 @@ def render(df: pd.DataFrame, spec: ChartSpec) -> Figure:
     return fig
 
 
-def export(df: pd.DataFrame, spec: ChartSpec, path: str, dpi: int | None = None) -> Figure:
-    """Render ``spec`` and save it to ``path`` (format from the extension).
+def export(df: pd.DataFrame, spec: ChartSpec, path, dpi: int | None = None,
+           quality: int = 95, fmt: str | None = None) -> Figure:
+    """Render ``spec`` and save it to ``path`` (a file path or a binary stream).
 
+    The format comes from ``fmt`` or the file extension: png, jpg, svg or pdf.
     Saving happens inside the style context so SVG/PDF font settings apply.
-    PNG defaults to 300 dpi.
+    PNG/JPG default to 300 dpi; ``quality`` (1-100) applies to JPG.
     """
     fig = render(df, spec)
+    fmt = (fmt or str(path).rsplit(".", 1)[-1]).lower().replace("jpeg", "jpg")
     if dpi is None:
-        dpi = 300 if str(path).lower().endswith(".png") else spec.style.dpi
+        dpi = 300 if fmt in ("png", "jpg") else spec.style.dpi
+    kwargs = {}
+    face = fig.get_facecolor()
+    if fmt == "jpg":
+        kwargs["pil_kwargs"] = {"quality": int(quality)}
+        if face[3] == 0:  # JPG has no transparency: "No Fill" becomes white
+            face = "white"
     with publication_style(spec.style):
         # "No fill" backgrounds stay transparent in PNG/SVG/PDF.
-        fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor(),
-                    edgecolor="none")
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=face,
+                    edgecolor="none", format=fmt if fmt != "jpg" else "jpeg", **kwargs)
     return fig
 
 

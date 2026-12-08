@@ -34,12 +34,21 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QPushButton,
+    QRadioButton,
     QTableView,
     QVBoxLayout,
     QWidget,
 )
 
-from .data_functions import FUNCTIONS, ColumnFunction, apply_functions, default_name, rename_in_functions
+from .data_functions import (
+    FUNCTIONS,
+    ColumnFunction,
+    apply_functions,
+    column_letters,
+    default_name,
+    parse_range,
+    rename_in_functions,
+)
 
 FUNCTION_BG = QColor("#eef3fb")
 MISSING_BG = QColor("#fdf3f3")
@@ -178,18 +187,26 @@ class DataFrameModel(QAbstractTableModel):
 
 
 class FunctionDialog(QDialog):
-    """Pick a function and the columns it summarises (row by row)."""
+    """Pick a function and what it summarises: whole columns (row by row), or an
+    Excel-style range of cells (select it in the table while this is open)."""
 
     def __init__(self, columns: list[str], existing: list[str], preset: ColumnFunction | None = None,
-                 selected: list[str] | None = None, parent=None) -> None:
+                 selected: list[str] | None = None, n_rows: int = 0, selection_range: str = "",
+                 parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit Function" if preset else "Add Function")
+        self._all = list(existing)  # every column, in table order (for B2:D7 letters)
+        self._numeric = list(columns)
+        self._n_rows = n_rows
         self._existing = [c for c in existing if not preset or c != preset.name]
         self._name_edited = bool(preset)
         self.func = QComboBox()
         self.func.addItems(list(FUNCTIONS))
+
+        self.use_columns = QRadioButton("Whole columns (one result per row)")
+        self.use_range = QRadioButton("A range of cells")
         self.cols = QListWidget()
-        self.cols.setMinimumHeight(160)
+        self.cols.setMinimumHeight(140)
         picked = set(preset.columns if preset else (selected or []))
         for c in columns:
             if preset and c == preset.name:
@@ -198,6 +215,18 @@ class FunctionDialog(QDialog):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if c in picked else Qt.CheckState.Unchecked)
             self.cols.addItem(item)
+        self.range_edit = QLineEdit()
+        self.range_edit.setPlaceholderText("e.g. B2:D7")
+        self.range_hint = QLabel("Drag across cells in the table while this window is open, "
+                                 "or type a range like B2:D7.")
+        self.range_hint.setWordWrap(True)
+        self.range_hint.setStyleSheet("color: #666;")
+        self.range_result = QComboBox()
+        self.range_result.addItem("One result per row", "row")
+        self.range_result.addItem("One result for the whole range", "total")
+        self.range_info = QLabel()
+        self.range_info.setStyleSheet("color: #555;")
+
         self.name = QLineEdit()
         self.name.textEdited.connect(lambda _t: setattr(self, "_name_edited", True))
         self.with_sd = QCheckBox("Also add its standard deviation (linked as error bars)")
@@ -205,6 +234,7 @@ class FunctionDialog(QDialog):
         self.with_sd.setVisible(not preset)
         self.msg = QLabel()
         self.msg.setStyleSheet("color: #b00;")
+        self.msg.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
@@ -212,8 +242,15 @@ class FunctionDialog(QDialog):
 
         form = QFormLayout(self)
         form.addRow("Function", self.func)
-        form.addRow("Of columns", self.cols)
-        hint = QLabel("Worked out row by row, and kept up to date when the data changes.")
+        form.addRow(QLabel("<b>Of</b>"))
+        form.addRow(self.use_columns)
+        form.addRow(self.cols)
+        form.addRow(self.use_range)
+        form.addRow("Range", self.range_edit)
+        form.addRow(self.range_hint)
+        form.addRow("Result", self.range_result)
+        form.addRow(self.range_info)
+        hint = QLabel("Kept up to date when the data changes.")
         hint.setStyleSheet("color: #666;")
         form.addRow(hint)
         form.addRow("New column name", self.name)
@@ -224,16 +261,62 @@ class FunctionDialog(QDialog):
         if preset:
             self.func.setCurrentText(preset.func)
             self.name.setText(preset.name)
+        if preset and preset.rows:
+            a = existing.index(preset.columns[0]) if preset.columns and preset.columns[0] in existing else 0
+            b = existing.index(preset.columns[-1]) if preset.columns and preset.columns[-1] in existing else a
+            self.range_edit.setText(f"{column_letters(a)}{preset.rows[0] + 1}:{column_letters(b)}{preset.rows[1] + 1}")
+            self.range_result.setCurrentIndex(max(0, self.range_result.findData(preset.mode)))
+            self.use_range.setChecked(True)
+        elif selection_range and not preset:
+            self.range_edit.setText(selection_range)
+            self.use_columns.setChecked(True)
+        else:
+            self.use_columns.setChecked(True)
         self.func.currentTextChanged.connect(self._update)
         self.cols.itemChanged.connect(self._update)
+        self.use_columns.toggled.connect(self._update)
+        self.range_edit.textChanged.connect(self._update)
+        self.range_result.currentIndexChanged.connect(self._update)
         self._update()
 
+    # -- range ---------------------------------------------------------
+    def set_selection_range(self, text: str) -> None:
+        """The table selection changed: use it as the range (Excel's RefEdit behaviour)."""
+        if text and self.isVisible() and self.use_range.isChecked():
+            self.range_edit.setText(text)
+
+    def _parsed_range(self):
+        return parse_range(self.range_edit.text(), self._all, self._n_rows)
+
     def picked(self) -> list[str]:
+        if self.use_range.isChecked():
+            try:
+                cols, _rows = self._parsed_range()
+            except ValueError:
+                return []
+            return cols
         return [self.cols.item(i).text() for i in range(self.cols.count())
                 if self.cols.item(i).checkState() == Qt.CheckState.Checked]
 
     def _update(self, *_a) -> None:
+        in_range = self.use_range.isChecked()
+        self.cols.setEnabled(not in_range)
+        for w in (self.range_edit, self.range_result):
+            w.setEnabled(in_range)
         func = self.func.currentText()
+        if in_range:
+            try:
+                cols, rows = self._parsed_range()
+                rows_txt = f"rows {rows[0] + 1}-{rows[1] + 1}" if rows else "all rows"
+                text = f"{', '.join(cols)}; {rows_txt}"
+                bad = [c for c in cols if c not in self._numeric]
+                if bad:
+                    text += f"  (not numbers: {', '.join(bad)})"
+                self.range_info.setText(text)
+            except ValueError as exc:
+                self.range_info.setText(str(exc))
+        else:
+            self.range_info.setText("")
         if not self._name_edited:
             self.name.setText(default_name(func, self.picked(), self._existing))
         self.with_sd.setEnabled(func in ("Average", "Median"))
@@ -250,14 +333,20 @@ class FunctionDialog(QDialog):
             self.msg.setText(f'There is already a column called "{name}".')
         elif self.wants_sd() and f"{name} stdev" in self._existing:
             self.msg.setText(f'There is already a column called "{name} stdev".')
+        elif name in self.picked():
+            self.msg.setText("A function can't use its own column.")
         else:
             self.accept()
 
     def results(self) -> list[ColumnFunction]:
         name = self.name.text().strip()
-        out = [ColumnFunction(name, self.func.currentText(), self.picked())]
+        rows, mode = None, "row"
+        if self.use_range.isChecked():
+            _cols, rows = self._parsed_range()
+            mode = self.range_result.currentData()
+        out = [ColumnFunction(name, self.func.currentText(), self.picked(), rows, mode)]
         if self.wants_sd():
-            out.append(ColumnFunction(f"{name} stdev", "Standard deviation", self.picked()))
+            out.append(ColumnFunction(f"{name} stdev", "Standard deviation", self.picked(), rows, mode))
         return out
 
 
@@ -606,10 +695,10 @@ class DataTab(QWidget):
             cols = self.numeric_columns()
             selected = {str(ds.df.columns[c]) for _, c in self._selected_cells()}
             dlg = FunctionDialog(cols, list(map(str, ds.df.columns)),
-                                 selected=[c for c in cols if c in selected], parent=self)
-            if not dlg.exec():
-                return
-            functions = dlg.results()
+                                 selected=[c for c in cols if c in selected], n_rows=len(ds.df),
+                                 selection_range=self.selection_range(), parent=self)
+            self._open_dialog(dlg, lambda: self.add_function(at=at, functions=dlg.results()))
+            return
         self._snapshot()
         pos = ds.df.shape[1] if at is None else at + 1
         for f in functions:
@@ -618,6 +707,31 @@ class DataTab(QWidget):
             pos += 1
         self._changed(structural=True)
         self.status.emit("Added " + ", ".join(f'"{f.name}" = {f.describe()}' for f in functions))
+
+    def selection_range(self) -> str:
+        """The selected cells as an Excel-style range ("B2:D7"), or ""."""
+        cells = self._selected_cells()
+        if not cells:
+            return ""
+        rows = [r for r, _ in cells]
+        cols = [c for _, c in cells]
+        return f"{column_letters(min(cols))}{min(rows) + 1}:{column_letters(max(cols))}{max(rows) + 1}"
+
+    def _open_dialog(self, dlg: QDialog, on_ok) -> None:
+        """Show a function dialog without blocking the table, so cells can be
+        selected for its range while it is open."""
+        dlg.setModal(False)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        sel = self.table.selectionModel()
+
+        def follow(*_a) -> None:
+            dlg.set_selection_range(self.selection_range())
+
+        sel.selectionChanged.connect(follow)
+        dlg.finished.connect(lambda _r: sel.selectionChanged.disconnect(follow))
+        dlg.accepted.connect(on_ok)
+        self._dialog = dlg
+        dlg.show()
 
     def function_for(self, col: int) -> ColumnFunction | None:
         ds = self.dataset
@@ -633,10 +747,9 @@ class DataTab(QWidget):
             return
         if new is None:
             dlg = FunctionDialog(self.numeric_columns(exclude=f.name), list(map(str, ds.df.columns)),
-                                 preset=f, parent=self)
-            if not dlg.exec():
-                return
-            new = dlg.results()[0]
+                                 preset=f, n_rows=len(ds.df), parent=self)
+            self._open_dialog(dlg, lambda: self.edit_function(col, dlg.results()[0]))
+            return
         old_name = f.name
         self._snapshot()
         f.func, f.columns = new.func, list(new.columns)
@@ -696,7 +809,9 @@ class DataTab(QWidget):
         if self.dataset is None:
             return
         index = self.table.indexAt(pos)
-        row, col = (index.row(), index.column()) if index.isValid() else (len(self.dataset.df), 0)
+        # Not on a cell: rows go at the bottom, columns next to the right-most column.
+        row, col = (index.row(), index.column()) if index.isValid() else \
+            (len(self.dataset.df), max(0, self.dataset.df.shape[1] - 1))
         m = QMenu(self)
         m.addAction("Copy", self.copy_selection)
         m.addAction("Paste", lambda: self.paste())

@@ -46,13 +46,11 @@ from PyQt6.QtWidgets import (
     QGraphicsScene,
     QGraphicsTextItem,
     QGraphicsView,
-    QHBoxLayout,
     QLabel,
     QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QSplitter,
     QToolBar,
     QToolButton,
@@ -1272,21 +1270,25 @@ class FigureTab(QWidget):
     # ------------------------------------------------------------------
 
     def export_dialog(self) -> None:
-        path, flt = QFileDialog.getSaveFileName(
-            self, "Export figure", str(Path.home() / "figure.png"),
-            "PNG image (*.png);;JPEG image (*.jpg);;SVG vector (*.svg)")
-        if not path:
+        """Export → choose file type and DPI/quality → choose where to save."""
+        from .export_dialog import ask_export
+
+        settings = getattr(self, "settings", None)
+        start = Path(settings.value("last_dir", str(Path.home())) if settings else Path.home()) / "figure"
+        r = self.page.rect()
+        got = ask_export(self, ["png", "jpg", "svg"], start, (r.width() / 72, r.height() / 72),
+                         settings, "Export figure")
+        if got is None:
             return
-        if not Path(path).suffix:
-            path += {"PNG": ".png", "JPEG": ".jpg", "SVG": ".svg"}.get(flt.split()[0], ".png")
+        path, opts = got
         try:
-            out = self.export(path, dpi=self.dpi_spin.value() if hasattr(self, "dpi_spin") else 300)
+            out = self.export(path, dpi=opts.dpi, quality=opts.quality)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Export failed", str(exc))
             return
         self.status.emit(f"Exported {Path(out).name}")
 
-    def export(self, path: str | Path, dpi: int = 300) -> Path:
+    def export(self, path: str | Path, dpi: int = 300, quality: int = 95) -> Path:
         """Write the page to PNG (transparent if the page is), JPG or SVG."""
         path = Path(path)
         ext = path.suffix.lower()
@@ -1320,7 +1322,7 @@ class FigureTab(QWidget):
                 p.end()
                 if jpg:
                     img = img.convertToFormat(QImage.Format.Format_RGB32)
-                if not img.save(str(path), "JPG" if jpg else "PNG", 95 if jpg else -1):
+                if not img.save(str(path), "JPG" if jpg else "PNG", quality if jpg else -1):
                     raise OSError(f"Could not write {path}")
             else:
                 raise ValueError("Export as .png, .jpg or .svg")
@@ -1462,17 +1464,11 @@ class FigureTab(QWidget):
         form.addRow("Background", bg)
         form.addRow(QLabel(" "))
         form.addRow(QLabel("<b>Export</b>"))
-        self.dpi_spin = QSpinBox()
-        self.dpi_spin.setRange(72, 2400)
-        self.dpi_spin.setValue(int(getattr(self, "_dpi", 300)))
-        self.dpi_spin.setSuffix(" dpi")
-        self.dpi_spin.valueChanged.connect(lambda v: setattr(self, "_dpi", v))
-        form.addRow("PNG/JPG resolution", self.dpi_spin)
         export = QPushButton("Export Figure…")
         export.clicked.connect(self.export_dialog)
         form.addRow(export)
-        hint = QLabel("PNG keeps a transparent background (set Background › No Fill). "
-                      "SVG keeps graphs as vectors.")
+        hint = QLabel("You choose PNG, JPG or SVG and the resolution after clicking Export. "
+                      "PNG keeps a transparent background (Background › No Fill).")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666;")
         form.addRow(hint)
