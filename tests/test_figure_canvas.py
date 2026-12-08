@@ -149,3 +149,54 @@ def test_figure_saved_in_project(window, tmp_path):
         assert not f2.can_undo()
     finally:
         w2.close()
+
+
+def test_align_distribute_and_nudge(window):
+    f = window.figure_tab
+    a, b, c = (f.add_shape("rect") for _ in range(3))
+    a.set_geometry(10, 10, 20, 20)
+    b.set_geometry(50, 40, 30, 10)
+    c.set_geometry(200, 70, 10, 10)
+    f.scene.clearSelection()
+    for i in (a, b, c):
+        i.setSelected(True)
+    f.align("left")
+    assert {i.pos().x() for i in (a, b, c)} == {10}
+    f.align("bottom")
+    assert {i.pos().y() + i.h for i in (a, b, c)} == {80}
+    a.setPos(0, 0)
+    b.setPos(10, 0)
+    c.setPos(100, 0)
+    f.distribute("h")  # widths 20, 30, 10 across 0..110 -> equal 25 pt gaps
+    assert (a.pos().x(), b.pos().x(), c.pos().x()) == (0, 45, 100)
+    f.align("hcenter", to_page=True)
+    assert all(abs(f.item_rect(i).center().x() - f.page.rect().center().x()) < 1e-6 for i in (a, b, c))
+    x0 = a.pos().x()
+    f.nudge(10, -1)
+    assert a.pos().x() == x0 + 10
+    f.same_size()
+    assert {(i.w, i.h) for i in (a, b, c)} == {(a.w, a.h)}
+
+
+def test_layout_template_and_panel_labels(window):
+    from graphsuite.figure_canvas import GraphItem, TextItem
+
+    w, f = window, window.figure_tab
+    w.new_graph()
+    w.new_graph()
+    w.sheets.setCurrentIndex(w.FIGURE_SHEET)
+    f.set_page_size(180, 120)
+    f.arrange_grid(2, 2)  # fills cells from the open graphs
+    graphs = [i for i in f.items() if isinstance(i, GraphItem)]
+    assert len(graphs) == 3 and all(g.svg for g in graphs)
+    assert len({round(g.w, 3) for g in graphs}) == 1
+    labels = f.add_panel_labels("(a)")
+    assert [t.toPlainText() for t in labels] == ["(a)", "(b)", "(c)"]
+    assert labels[1].pos().x() > labels[0].pos().x() and labels[2].pos().y() > labels[0].pos().y()
+    f.add_panel_labels("A")  # relabelling replaces the old labels
+    texts = sorted(i.toPlainText() for i in f.items() if isinstance(i, TextItem))
+    assert texts == ["A", "B", "C"]
+    f.remove_panel_labels()
+    assert not any(isinstance(i, TextItem) for i in f.items())
+    w.undo()
+    assert len([i for i in f.items() if isinstance(i, TextItem) and i.panel_label]) == 3
