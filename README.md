@@ -20,6 +20,39 @@ python -m graphsuite               # or: python -m graphsuite examples/monthly_s
 
 `pip install -e .` also works and adds a `graphsuite` command.
 
+## Windows app (GraphSuite.exe)
+
+To run Graph Suite like any other Windows program, with no terminal:
+
+1. Install Python 3.10+ from [python.org](https://www.python.org/downloads/) (only needed to build).
+2. Double-click **`build_exe.bat`** in the app folder. The first build takes a
+   few minutes: it creates `.venv`, installs the dependencies plus
+   PyInstaller, and builds the app.
+3. Open **`dist\GraphSuite\`** and double-click **`GraphSuite.exe`**.
+
+From there:
+
+- **Pin to taskbar**: start the exe, right-click its taskbar icon, *Pin to taskbar*.
+- **Start menu**: right-click the exe, *Pin to Start*.
+- **Desktop shortcut**: right-click the exe, *Show more options* (Windows 11), *Send to* > *Desktop (create shortcut)*.
+- **Open a CSV directly**: drag a `.csv` onto the exe or its shortcut, or use *Open with* > *Choose another app* > browse to `GraphSuite.exe`.
+
+Keep the whole `dist\GraphSuite` folder together (the exe needs its
+`_internal` folder) and point shortcuts at the exe inside it. You can move or
+copy that folder anywhere, e.g. `C:\Apps\GraphSuite`, before making shortcuts.
+After pulling new code, run `build_exe.bat` again; existing shortcuts and pins
+keep working because the exe path stays the same.
+
+Prefer one single file? Run `build_exe.bat onefile` in a terminal to get
+`dist\GraphSuite.exe`. It is easier to move around but starts a few seconds
+slower, because it unpacks itself on every launch.
+
+Every push and pull request also builds the exe on GitHub (the *Windows exe*
+workflow); the zipped `dist\GraphSuite` folder can be downloaded from the run's
+*Artifacts* section if you'd rather not build it yourself.
+
+The icon lives in `graphsuite/resources/`; `python packaging/make_icon.py` regenerates it.
+
 ### Using the app
 
 | Action | How |
@@ -73,7 +106,8 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/transforms.py` | Shapes data for plotting: grouping, aggregation, error values, % of total | no |
 | `graphsuite/plotter.py` | `render(df, spec) -> Figure`, `draw(fig, df, spec)`, `export(...)`, publication style | no |
 | `graphsuite/main_window.py` | Window: top bar, left inspector, canvas + toolbar, status bar | yes |
-| `graphsuite/app.py` | Entry point | yes |
+| `graphsuite/app.py` | Entry point, app icon, error dialog | yes |
+| `packaging/` | PyInstaller spec, launcher script, icon generator (`build_exe.bat` drives them) | n/a |
 
 ## Tests
 

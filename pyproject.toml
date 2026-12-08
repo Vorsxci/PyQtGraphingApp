@@ -23,5 +23,8 @@ graphsuite = "graphsuite.app:main"
 [tool.setuptools]
 packages = ["graphsuite"]
 
+[tool.setuptools.package-data]
+graphsuite = ["resources/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

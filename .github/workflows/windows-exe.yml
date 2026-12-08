@@ -1,0 +1,30 @@
+name: Windows exe
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build GraphSuite.exe
+        shell: cmd
+        run: build_exe.bat ci
+      - name: Smoke test (start the exe, open a CSV, make sure it is still running after 15 s)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\GraphSuite\GraphSuite.exe -ArgumentList "examples\monthly_sales.csv" -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { Write-Error "GraphSuite.exe exited early with code $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GraphSuite-windows
+          path: dist/GraphSuite/
