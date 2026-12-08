@@ -20,7 +20,6 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QToolButton,
     QVBoxLayout,
@@ -29,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from . import plotter
 from .chart_spec import Annotation
+from .textbox import TextBoxEditor
 from .widgets import ColorButton
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -37,7 +37,8 @@ if TYPE_CHECKING:  # pragma: no cover
 TOOLS = {
     "crosshair": "Point readout: hover to read values, click a point or curve to pin its x and y "
                  "(click a pinned label again to remove it)",
-    "text": "Text: click on the chart or around it to add text; click existing text to edit it",
+    "text": "Text: click on the chart or around it and type; drag the box border to move it, "
+            "the side handles to resize it; click existing text to edit it",
     "pen": "Pen: drag to draw on the chart (tick Highlighter for a wide translucent marker)",
 }
 
@@ -80,10 +81,9 @@ def tool_icon(kind: str, size: int = 28) -> QIcon:
 
 
 class ToolPalette(QWidget):
-    """Row of toggleable tool boxes plus pen options, undo and clear."""
+    """Row of toggleable tool boxes plus pen options and Clear (undo is app-wide: Ctrl+Z)."""
 
     toolChanged = pyqtSignal(object)  # str | None
-    undoRequested = pyqtSignal()
     clearRequested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -104,13 +104,9 @@ class ToolPalette(QWidget):
             self.buttons[kind] = b
             row.addWidget(b)
         row.addStretch(1)
-        undo = QToolButton(text="Undo")
-        undo.setToolTip("Remove the last thing added with the tools (Ctrl+Z)")
-        undo.clicked.connect(self.undoRequested.emit)
         clear = QToolButton(text="Clear")
         clear.setToolTip("Remove everything added with the tools")
         clear.clicked.connect(self.clearRequested.emit)
-        row.addWidget(undo)
         row.addWidget(clear)
 
         # Pen options
@@ -187,11 +183,12 @@ class AnnotationController:
         self._stroke_coords = "data"
         self._stroke_line: Line2D | None = None
         self._cross: list = []
+        self.editor: TextBoxEditor | None = None
+        self._editing_index: int | None = None
         canvas = window.canvas
         canvas.mpl_connect("motion_notify_event", self._on_move)
         canvas.mpl_connect("button_release_event", self._on_release)
         palette.toolChanged.connect(self.set_tool)
-        palette.undoRequested.connect(self.undo)
         palette.clearRequested.connect(self.clear)
 
     # ------------------------------------------------------------------
@@ -209,6 +206,7 @@ class AnnotationController:
         self._stroke_line = None
 
     def set_tool(self, tool: str | None) -> None:
+        self.commit_text()
         self.tool = tool
         nav = self.w.nav_toolbar
         mode = getattr(nav.mode, "name", "")
@@ -223,6 +221,9 @@ class AnnotationController:
 
     def handles_press(self, event) -> bool:
         """Called by the window on mouse press; returns True if a tool used it."""
+        if self.editor is not None:  # clicking away from an open text box finishes it
+            self.commit_text()
+            return True
         if not self.tool or getattr(self.w.nav_toolbar.mode, "name", "") not in ("", "NONE"):
             return False
         if self._ax() is None or getattr(event, "button", 1) not in (1, None):
@@ -304,26 +305,86 @@ class AnnotationController:
         target = plotter.hit_test(self.w.figure, event.x, event.y)
         if target.startswith("annotation:"):
             i = int(target.split(":")[1])
-            a = self.spec.annotations[i]
-            if a.kind in ("text", "point"):
-                label = "Edit text (leave empty to delete):"
-                current = a.text or (plotter.format_point_label(a.x, a.y, self.w.last_data)
-                                     if a.kind == "point" else "")
-                text, ok = QInputDialog.getMultiLineText(self.w, "Edit text", label, current)
-                if ok:
-                    if text.strip():
-                        a.text = text
-                    else:
-                        del self.spec.annotations[i]
-                    self.w.render()
+            if self.spec.annotations[i].kind == "text":
+                self.edit_text(i)
                 return
-        text, ok = QInputDialog.getMultiLineText(self.w, "Add text", "Text:", "")
-        if not ok or not text.strip():
-            return
         coords, x, y = self._coords_for(event)
-        self.spec.annotations.append(Annotation(kind="text", x=x, y=y, coords=coords, text=text))
+        self.spec.annotations.append(Annotation(kind="text", x=x, y=y, coords=coords, text=""))
+        self.edit_text(len(self.spec.annotations) - 1, new=True)
+
+    # -- live text box ----------------------------------------------------
+
+    def _font_px(self, size_pt: float) -> float:
+        """Matplotlib points -> logical Qt pixels on this canvas."""
+        return size_pt * self.w.figure.dpi / 72.0 / self._dpr()
+
+    def _dpr(self) -> float:
+        return float(getattr(self.w.canvas, "device_pixel_ratio", 1.0) or 1.0)
+
+    def _to_qt(self, x_disp: float, y_disp: float) -> tuple[int, int]:
+        dpr = self._dpr()
+        return round(x_disp / dpr), round(self.w.canvas.height() - y_disp / dpr)
+
+    def _to_display(self, qx: float, qy: float) -> tuple[float, float]:
+        dpr = self._dpr()
+        return qx * dpr, (self.w.canvas.height() - qy) * dpr
+
+    def edit_text(self, index: int, new: bool = False) -> None:
+        """Open the floating editor on text annotation ``index``."""
+        self.commit_text()
+        ax = self._ax()
+        if ax is None or index >= len(self.spec.annotations):
+            return
+        a = self.spec.annotations[index]
+        trans = ax.transData if a.coords == "data" else self.w.figure.transFigure
+        left, top = self._to_qt(*trans.transform((a.x, a.y)))
+        # Hide the drawn text while its editor is open.
+        for t in ax.texts:
+            if t.get_gid() == f"annotation:{index}":
+                t.set_visible(False)
+        self.w.canvas.draw_idle()
+        size = a.size or self.spec.style.font_size
+        ed = TextBoxEditor(self.w.canvas)
+        ed.configure(a.text, self._font_px(size), a.bold, a.color or "#000000",
+                     self.spec.style.font_family)
+        width = None
+        if a.box_width:
+            width = round(a.box_width / 72.0 * self.w.figure.dpi / self._dpr())
+        ed.place(left, top, width)
+        ed.finished.connect(self.commit_text)
+        self.editor, self._editing_index = ed, index
+        self._editing_new = new
+        ed.start()
+
+    def commit_text(self) -> None:
+        """Close the floating editor and store its text, position and width."""
+        ed, i = self.editor, self._editing_index
+        if ed is None or i is None:
+            return
+        self.editor = self._editing_index = None
+        text = ed.text().rstrip()
+        rect = ed.text_rect()
+        ed.hide()
+        ed.deleteLater()
+        if i >= len(self.spec.annotations):
+            return
+        a = self.spec.annotations[i]
+        if not text.strip():
+            del self.spec.annotations[i]
+            self.w.render()
+            return
+        x_disp, y_disp = self._to_display(rect.left(), rect.top())
+        ax = self._ax()
+        if ax is not None and ax.get_window_extent().contains(x_disp, y_disp):
+            a.coords = "data"
+            a.x, a.y = (float(v) for v in ax.transData.inverted().transform((x_disp, y_disp)))
+        else:
+            a.coords = "figure"
+            a.x, a.y = (float(v) for v in
+                        self.w.figure.transFigure.inverted().transform((x_disp, y_disp)))
+        a.text = text
+        a.box_width = rect.width() * self._dpr() / self.w.figure.dpi * 72.0
         self.w.render()
-        self.w.open_format(f"annotation:{len(self.spec.annotations) - 1}")
 
     def _coords_for(self, event) -> tuple[str, float, float]:
         """Data coordinates inside the plot, figure fractions outside it."""
@@ -374,15 +435,10 @@ class AnnotationController:
         self._stroke_line = None
         self.w.render()
 
-    # -- undo / clear ---------------------------------------------------
-
-    def undo(self) -> None:
-        if self.spec.annotations:
-            self.spec.annotations.pop()
-            self._cross = []
-            self.w.render()
+    # -- clear ----------------------------------------------------------
 
     def clear(self) -> None:
+        self.commit_text()
         if self.spec.annotations:
             self.spec.annotations.clear()
             self._cross = []

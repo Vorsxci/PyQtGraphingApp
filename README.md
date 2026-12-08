@@ -68,11 +68,16 @@ The chart tools follow Excel's layout:
 | Zoom / pan | matplotlib toolbar above the chart (turn the tool off again to click-select) |
 | Export | **Export…** or `Ctrl+E` → PNG (300 dpi), SVG (editable text) or PDF (embedded fonts). The export size is set under *Format Chart Area › Size* |
 
-| Read and mark up the chart | **Tools** row under *Summarize*: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click inside or around the chart to add text, click it again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Undo* (`Ctrl+Z`) and *Clear* remove them; `Esc` puts the tool down. Everything added is saved in the chart and exported. Click an annotation with no tool active to restyle or delete it in the Format pane |
+| Read and mark up the chart | **Tools** row under *Summarize*: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click and type straight into a floating text box; drag its border to move it, its side handles to change the width; Esc or a click elsewhere finishes; click the text again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Clear* removes them all; `Esc` puts the tool down. Everything added is saved in the chart and exported |
+| Undo anything | **Undo** `Ctrl+Z` / **Redo** `Ctrl+Y` (toolbar and *Edit* menu) cover chart type, data choices, Format pane edits, chart elements, annotations and zoom/pan |
+| Click-to-format on/off | *View › Click Chart to Format*. When off, clicks on the chart do nothing (no accidental Format pane changes). It is paused automatically while a tool is in use |
+| Transparent backgrounds | *Format Chart Area / Plot Area › Fill › No Fill*: shown as a checkerboard on screen, exported as a transparent PNG/SVG/PDF background |
 
 Untick **Live update** for big files and press **Render** when ready.
 
 ![Tools: pinned point values, text and highlighter](docs/screenshot-tools.png)
+
+![Typing into a text box on the chart](docs/screenshot-textbox.png)
 
 **Error bars from your own columns.** If the CSV has columns such as
 `S1 stdev`, `S1_sd` or `SEM S1` next to `S1`, they are linked to that series
@@ -131,6 +136,7 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/chart_type_dialog.py` | The Change Chart Type dialog | yes |
 | `graphsuite/widgets.py` | Collapsible sections, colour picker | yes |
 | `graphsuite/tools.py` | Tools row (crosshair, text, pen) and their mouse handling | yes |
+| `graphsuite/textbox.py` | Floating, movable, resizable text box editor | yes |
 | `graphsuite/app.py` | Entry point, app icon, error dialog | yes |
 | `packaging/` | PyInstaller spec, launcher script, icon generator (`build_exe.bat` drives them) | n/a |
 

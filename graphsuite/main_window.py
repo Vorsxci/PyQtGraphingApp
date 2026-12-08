@@ -15,6 +15,7 @@ and the Qt-free plotter draws it.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
@@ -68,6 +69,24 @@ ELEMENT_NAMES = {
 }
 
 
+def _changed_paths(old, new, prefix: str = "") -> set[str]:
+    """Dotted paths of the values that differ between two nested dicts."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out: set[str] = set()
+        for k in set(old) | set(new):
+            out |= _changed_paths(old.get(k), new.get(k), f"{prefix}.{k}" if prefix else str(k))
+        return out
+    return set() if old == new else {prefix}
+
+
+def _get_path(d: dict, path: str):
+    for part in path.split("."):
+        if not isinstance(d, dict):
+            return None
+        d = d.get(part)
+    return d
+
+
 class MainWindow(QMainWindow):
     def __init__(self, registry: DatasetRegistry | None = None) -> None:
         super().__init__()
@@ -79,6 +98,15 @@ class MainWindow(QMainWindow):
         self.last_data = None  # PlotData of the last successful render
         self._updating = False  # suppress renders while repopulating widgets
         self._pane_context: tuple | None = None
+        # App-wide undo: entries are ("spec", spec-dict) or ("view", generation, old, new).
+        self._undo: list[tuple] = []
+        self._redo: list[tuple] = []
+        self._committed: dict | None = None  # spec as of the last successful render
+        self._last_push = 0.0
+        self._restoring = False
+        self._generation = 0  # bumps on every redraw; zoom/pan entries are tied to one
+        self._view_before = None
+        self._last_paths: set[str] = set()
 
         self._render_timer = QTimer(self, singleShot=True, interval=150)
         self._render_timer.timeout.connect(self.render)
@@ -89,6 +117,7 @@ class MainWindow(QMainWindow):
         self._build_top_bar()
         self._build_status_bar()
         self.annotator = AnnotationController(self, self.tool_palette, self.selection_label.setText)
+        self.tool_palette.toolChanged.connect(self._tool_changed)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.inspector_scroll)
@@ -105,8 +134,17 @@ class MainWindow(QMainWindow):
     def _build_canvas(self) -> None:
         self.figure = Figure(figsize=(6.4, 4.0), dpi=100)
         self.canvas = FigureCanvasQTAgg(self.figure)
+        # Transparent ("No Fill") chart areas show a checkerboard, like image editors.
+        from PyQt6.QtGui import QBrush, QPalette
+
+        from .widgets import checkerboard
+        pal = self.canvas.palette()
+        pal.setBrush(QPalette.ColorRole.Window, QBrush(checkerboard(16, 8)))
+        self.canvas.setPalette(pal)
+        self.canvas.setAutoFillBackground(True)
         self.canvas.setToolTip("Click any part of the chart to format it")
         self.canvas.mpl_connect("button_press_event", self._canvas_clicked)
+        self.canvas.mpl_connect("button_release_event", self._canvas_released)
         self.nav_toolbar = NavigationToolbar2QT(self.canvas, self)
         self.stage = QWidget()
         lay = QVBoxLayout(self.stage)
@@ -162,11 +200,28 @@ class MainWindow(QMainWindow):
         bar.addSeparator()
         bar.addAction(self.act_export)
 
-        undo = QAction("Undo Annotation", self, shortcut=QKeySequence.StandardKey.Undo)
-        undo.triggered.connect(lambda: self.annotator.undo())
+        self.act_undo = QAction("Undo", self)
+        self.act_undo.setShortcuts([QKeySequence.StandardKey.Undo])
+        self.act_undo.triggered.connect(self.undo)
+        self.act_redo = QAction("Redo", self)
+        self.act_redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.act_redo.triggered.connect(self.redo)
+        bar.insertAction(self.act_chart_type, self.act_undo)
+        bar.insertAction(self.act_chart_type, self.act_redo)
+        bar.insertSeparator(self.act_chart_type)
         esc = QAction("Stop Tool", self, shortcut=QKeySequence("Esc"))
         esc.triggered.connect(lambda: self.tool_palette.set_active(None))
-        self.addActions([undo, esc])
+        self.addAction(esc)
+        self._update_undo_actions()
+
+        self.act_click_format = QAction("Click Chart to Format", self, checkable=True)
+        self.act_click_format.setToolTip(
+            "When on, clicking part of the chart opens its options in the Format pane. "
+            "Paused while a tool (crosshair, text, pen) is in use.")
+        on = self.settings.value("click_to_format", True)
+        self.act_click_format.setChecked(on not in (False, "false", "0", 0))
+        self.act_click_format.toggled.connect(
+            lambda v: self.settings.setValue("click_to_format", bool(v)))
 
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.act_open)
@@ -177,6 +232,12 @@ class MainWindow(QMainWindow):
         quit_act = QAction("Quit", self, shortcut=QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
+        edit_menu = self.menuBar().addMenu("&Edit")
+        edit_menu.addAction(self.act_undo)
+        edit_menu.addAction(self.act_redo)
+        view_menu = self.menuBar().addMenu("&View")
+        view_menu.addAction(self.act_click_format)
+        view_menu.addAction(self.act_format)
         chart_menu = self.menuBar().addMenu("&Chart")
         chart_menu.addAction(self.act_chart_type)
         chart_menu.addMenu(self.elements_menu).setText("Add Chart Element")
@@ -292,6 +353,19 @@ class MainWindow(QMainWindow):
         self._dataset_changed(key, keep_selection=True)
         self.render_label.setText("Reloaded")
 
+    def _populate_columns(self, key: str) -> None:
+        """Fill the X / series / group pickers with the columns of dataset ``key``."""
+        df = self.registry.get(key)
+        cols = [str(c) for c in df.columns]
+        self.x_combo.clear()
+        self.x_combo.addItems([ROW_INDEX, *cols])
+        self.group_combo.clear()
+        self.group_combo.addItems([NONE, *cols])
+        self.y_list.clear()
+        for c in numeric_columns(df):
+            self.y_list.addItem(QListWidgetItem(c))
+        self.data_label.setText(f"{key}: {summarize(df)}")
+
     def _dataset_changed(self, key: str, keep_selection: bool = False) -> None:
         if self._updating or key not in self.registry:
             return
@@ -301,13 +375,7 @@ class MainWindow(QMainWindow):
         prev = (self.x_combo.currentText(), self._selected_y(), self.group_combo.currentText())
 
         self._updating = True
-        self.x_combo.clear()
-        self.x_combo.addItems([ROW_INDEX, *cols])
-        self.group_combo.clear()
-        self.group_combo.addItems([NONE, *cols])
-        self.y_list.clear()
-        for c in nums:
-            self.y_list.addItem(QListWidgetItem(c))
+        self._populate_columns(key)
 
         if keep_selection and prev[0] in cols:
             self.x_combo.setCurrentText(prev[0])
@@ -329,7 +397,6 @@ class MainWindow(QMainWindow):
             item.setSelected(item.text() in wanted)
         self._updating = False
 
-        self.data_label.setText(f"{key}: {summarize(df)}")
         self._mapping_changed()
         self.render()
 
@@ -508,12 +575,26 @@ class MainWindow(QMainWindow):
         self.format_dock.show()
         self.format_pane.select(target)
 
+    def _tool_changed(self, tool) -> None:
+        # Click-to-format is paused while any tool is in use.
+        self.act_click_format.setEnabled(tool is None)
+
     def _canvas_clicked(self, event) -> None:
-        if self.nav_toolbar.mode or not self.figure.axes:  # zoom/pan active
+        if not self.figure.axes:
             return
-        if self.annotator.handles_press(event):  # a tool is active
+        if self.nav_toolbar.mode:  # zoom/pan: remember the view for undo
+            ax = self.figure.axes[0]
+            self._view_before = (ax.get_xlim(), ax.get_ylim())
+            return
+        if self.annotator.handles_press(event):  # a tool (or an open text box) took the click
+            return
+        if not self.act_click_format.isChecked():
             return
         target = plotter.hit_test(self.figure, event.x, event.y)
+        if (event.dblclick and target.startswith("annotation:")
+                and self.spec.annotations[int(target.split(":")[1])].kind == "text"):
+            self.annotator.edit_text(int(target.split(":")[1]))
+            return
         if target.startswith("annotation:"):
             self.selection_label.setText("Selected: annotation")
         elif target.startswith(("series:", "errorbars:", "trendline:")):
@@ -522,8 +603,119 @@ class MainWindow(QMainWindow):
             self.selection_label.setText(f'Selected: {nice} "{name}"')
         else:
             self.selection_label.setText("Selected: " + ELEMENT_NAMES.get(target, target))
-        if event.dblclick or self.format_dock.isVisible():
+        if event.dblclick or not self.format_dock.isHidden():
             self.open_format(target)
+
+    def _canvas_released(self, _event) -> None:
+        if self._view_before is None or not self.figure.axes:
+            return
+        ax = self.figure.axes[0]
+        after = (ax.get_xlim(), ax.get_ylim())
+        if after != self._view_before:
+            self._push(("view", self._generation, self._view_before, after))
+        self._view_before = None
+
+    # ------------------------------------------------------------------
+    # Undo / redo (chart type, data mapping, formatting, elements,
+    # annotations and zoom/pan all go through here)
+    # ------------------------------------------------------------------
+
+    def _push(self, entry: tuple) -> None:
+        self._undo.append(entry)
+        del self._undo[:-200]  # keep the last 200 steps
+        self._redo.clear()
+        self._last_push = time.monotonic()
+        self._update_undo_actions()
+
+    def _record_state(self) -> None:
+        """Called after each successful render: remember what changed."""
+        state = self.spec.to_dict()
+        if self._restoring or state == self._committed:
+            self._committed = state
+            return
+        if self._committed is not None:
+            paths = _changed_paths(self._committed, state)
+            recent = time.monotonic() - self._last_push < 0.8
+            # Fold only repeated edits of the same field(s), e.g. typing a title;
+            # adding annotations or picking series (lists) are always separate steps.
+            same_field = paths == self._last_paths and not any(
+                isinstance(_get_path(state, p), list) for p in paths)
+            if recent and same_field and self._undo and self._undo[-1][0] == "spec":
+                self._last_push = time.monotonic()  # typing in one field: keep it one step
+            else:
+                self._push(("spec", self._committed))
+            self._last_paths = paths
+        self._committed = state
+
+    def undo(self) -> None:
+        self._step(self._undo, self._redo, "Undo")
+
+    def redo(self) -> None:
+        self._step(self._redo, self._undo, "Redo")
+
+    def _step(self, source: list, target: list, label: str) -> None:
+        self.annotator.commit_text()
+        self._render_timer.stop()
+        if self._render_timer_pending():
+            self.render()
+        while source:
+            entry = source.pop()
+            if entry[0] == "view":
+                _, gen, before, after = entry
+                if gen != self._generation or not self.figure.axes:
+                    continue  # that zoom belonged to a chart that has since been redrawn
+                ax = self.figure.axes[0]
+                lims = before if label == "Undo" else after
+                ax.set_xlim(lims[0])
+                ax.set_ylim(lims[1])
+                self.canvas.draw_idle()
+                target.append(entry)
+            else:
+                target.append(("spec", self.spec.to_dict()))
+                self._restore(entry[1])
+            self.render_label.setText(f"{label} done")
+            break
+        else:
+            self.render_label.setText(f"Nothing to {label.lower()}")
+        self._update_undo_actions()
+
+    def _render_timer_pending(self) -> bool:
+        return self._committed is not None and self.spec.to_dict() != self._committed
+
+    def _restore(self, state: dict) -> None:
+        self.spec = ChartSpec.from_dict(state)
+        self._sync_widgets_from_spec()
+        self._pane_context = None  # rebuild the Format pane for the restored spec
+        self._restoring = True
+        try:
+            self.render()
+        finally:
+            self._restoring = False
+
+    def _sync_widgets_from_spec(self) -> None:
+        s = self.spec
+        self._updating = True
+        try:
+            key = s.dataset_key
+            if key in self.registry and key != self.dataset_combo.currentText():
+                self.dataset_combo.setCurrentText(key)
+            if key in self.registry:
+                self._populate_columns(key)
+            self.x_combo.setCurrentText(s.x or ROW_INDEX)
+            self.group_combo.setCurrentText(s.group or NONE)
+            for i in range(self.y_list.count()):
+                item = self.y_list.item(i)
+                item.setSelected(item.text() in s.y)
+            self.agg_combo.setCurrentText(s.transforms.get("aggregate", "none"))
+            self.sort_check.setChecked(bool(s.transforms.get("sort_x", False)))
+        finally:
+            self._updating = False
+        self._update_chart_label()
+
+    def _update_undo_actions(self) -> None:
+        if hasattr(self, "act_undo"):
+            self.act_undo.setEnabled(bool(self._undo))
+            self.act_redo.setEnabled(bool(self._redo))
 
     # ------------------------------------------------------------------
     # Rendering
@@ -555,7 +747,10 @@ class MainWindow(QMainWindow):
             self.render_label.setText("⚠ " + str(exc).splitlines()[0])
             return
         self.last_data = data
+        self._generation += 1
+        self.nav_toolbar.update()  # old zoom history belongs to the previous drawing
         self.canvas.draw_idle()
+        self._record_state()
         context = (id(spec), tuple(data.values.columns), tuple(map(str, df.columns)),
                    tuple(a.kind for a in spec.annotations))
         if context != self._pane_context:  # only rebuild the pane when its choices change
