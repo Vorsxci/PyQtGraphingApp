@@ -1,0 +1,131 @@
+"""CSV loading and the named dataset registry (no Qt here)."""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+MAX_RECENT = 10
+
+
+def load_csv(path: str | Path) -> pd.DataFrame:
+    """Read a CSV (or TSV / semicolon-separated) file into a DataFrame.
+
+    The delimiter is sniffed from the first few KB so files exported from
+    European-locale Excel (``;``) load without extra settings. Column names
+    are stripped of surrounding whitespace and a UTF-8 BOM, which Excel
+    likes to add.
+    """
+    path = Path(path)
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        sample = fh.read(8192)
+    sep = ","
+    if sample:
+        try:
+            sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+        except csv.Error:
+            sep = ","
+    df = pd.read_csv(path, sep=sep, encoding="utf-8-sig")
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
+def numeric_columns(df: pd.DataFrame) -> list[str]:
+    return [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+
+
+def summarize(df: pd.DataFrame) -> str:
+    """One-line dataset summary for the status bar."""
+    n_num = len(numeric_columns(df))
+    n_missing = int(df.isna().sum().sum())
+    text = f"{len(df):,} rows × {df.shape[1]} cols ({n_num} numeric)"
+    if n_missing:
+        text += f", {n_missing:,} missing values"
+    return text
+
+
+@dataclass
+class Dataset:
+    key: str
+    path: Path
+    df: pd.DataFrame
+
+
+@dataclass
+class DatasetRegistry:
+    """Datasets loaded in this session, addressed by a short unique key."""
+
+    datasets: dict[str, Dataset] = field(default_factory=dict)
+    recent_files: list[str] = field(default_factory=list)
+    recent_store: Path | None = None  # optional JSON file to persist recents
+
+    def __post_init__(self) -> None:
+        if self.recent_store and self.recent_store.exists():
+            try:
+                self.recent_files = list(json.loads(self.recent_store.read_text()))[:MAX_RECENT]
+            except (OSError, ValueError):
+                self.recent_files = []
+
+    # -- loading -----------------------------------------------------------
+
+    def load(self, path: str | Path) -> Dataset:
+        """Load ``path``; reloading a path already open replaces its data."""
+        path = Path(path).resolve()
+        for ds in self.datasets.values():
+            if ds.path == path:
+                ds.df = load_csv(path)
+                self._remember(path)
+                return ds
+        key = self._unique_key(path.stem)
+        ds = Dataset(key=key, path=path, df=load_csv(path))
+        self.datasets[key] = ds
+        self._remember(path)
+        return ds
+
+    def reload(self, key: str) -> Dataset:
+        ds = self.datasets[key]
+        ds.df = load_csv(ds.path)
+        return ds
+
+    def remove(self, key: str) -> None:
+        self.datasets.pop(key, None)
+
+    # -- access ------------------------------------------------------------
+
+    def get(self, key: str) -> pd.DataFrame:
+        return self.datasets[key].df
+
+    def keys(self) -> list[str]:
+        return list(self.datasets)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self.datasets
+
+    def __len__(self) -> int:
+        return len(self.datasets)
+
+    # -- helpers -----------------------------------------------------------
+
+    def _unique_key(self, stem: str) -> str:
+        key, n = stem, 2
+        while key in self.datasets:
+            key = f"{stem} ({n})"
+            n += 1
+        return key
+
+    def _remember(self, path: Path) -> None:
+        p = str(path)
+        if p in self.recent_files:
+            self.recent_files.remove(p)
+        self.recent_files.insert(0, p)
+        del self.recent_files[MAX_RECENT:]
+        if self.recent_store:
+            try:
+                self.recent_store.parent.mkdir(parents=True, exist_ok=True)
+                self.recent_store.write_text(json.dumps(self.recent_files, indent=2))
+            except OSError:
+                pass
