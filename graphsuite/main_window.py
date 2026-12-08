@@ -58,6 +58,7 @@ from .chart_spec import AGGREGATIONS, DATA_LABEL_POSITIONS, ERROR_BAR_KINDS, Cha
 from .chart_type_dialog import ChangeChartTypeDialog
 from .data_loader import (
     DatasetRegistry,
+    detect_region,
     guess_error_column,
     guess_x_column,
     is_error_column,
@@ -68,6 +69,8 @@ from .data_functions import ColumnFunction
 from .data_view import DataTab
 from .export_dialog import ask_export
 from .figure_canvas import FigureTab
+from .import_dialog import ask_import
+from .table_finder import TableRegion
 from .format_pane import FormatPane
 from .project import EXTENSION, DatasetRecord, GraphDoc, Project, load_project, save_project
 from .tools import AnnotationController, ToolPalette
@@ -105,6 +108,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.resize(1440, 860)
         self.registry = registry or DatasetRegistry()
+        self.import_chooser = ask_import  # (path, parent) -> TableRegion | None; tests swap it
         self.settings = QSettings("GraphSuite", "GraphSuite")  # old key kept so saved settings survive the rename
         self.spec = ChartSpec()
         self.last_data = None  # PlotData of the last successful render
@@ -252,6 +256,10 @@ class MainWindow(QMainWindow):
 
         self.act_open = QAction("Open CSV…", self, shortcut=QKeySequence.StandardKey.Open)
         self.act_open.triggered.connect(self.open_files)
+        self.act_import = QAction("Import CSV with Options…", self)
+        self.act_import.setToolTip("Pick which lines of the file hold the table "
+                                   "(for instrument exports with extra info)")
+        self.act_import.triggered.connect(self.open_files_with_options)
         self.act_reload = QAction("Reload", self, shortcut=QKeySequence("F5"))
         self.act_reload.triggered.connect(self.reload_current)
         self.act_chart_type = QAction("Change Chart Type…", self, shortcut=QKeySequence("Ctrl+T"))
@@ -323,6 +331,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.act_save_as)
         file_menu.addSeparator()
         file_menu.addAction(self.act_open)
+        file_menu.addAction(self.act_import)
         self.recent_menu = file_menu.addMenu("Open &Recent")
         file_menu.addAction(self.act_reload)
         file_menu.addSeparator()
@@ -425,12 +434,27 @@ class MainWindow(QMainWindow):
         for p in paths:
             self.load_path(p)
 
-    def load_path(self, path: str | Path) -> None:
+    def open_files_with_options(self) -> None:
+        """Open a file and choose its table by hand, even if it looks plain."""
+        start = self.settings.value("last_dir", str(Path.home()))
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import CSV", start, "Data files (*.csv *.tsv *.txt);;All files (*)")
+        if path:
+            self.load_path(path, ask=True)
+
+    def load_path(self, path: str | Path, ask: bool = False) -> None:
+        """Load a data file. Files with instrument info around the table (or
+        ``ask=True``) first show the import dialog to confirm which lines to read."""
         if str(path).lower().endswith(EXTENSION):
             self.open_project(path)
             return
+        region = None
         try:
-            ds = self.registry.load(path)
+            if ask or detect_region(path) is not None:
+                region = self.import_chooser(path, self)
+                if region is None:
+                    return  # cancelled
+            ds = self.registry.load(path, region)
         except Exception as exc:  # noqa: BLE001 - show any parser error to the user
             QMessageBox.warning(self, "Could not load file", f"{path}\n\n{exc}")
             return
@@ -1069,7 +1093,8 @@ class MainWindow(QMainWindow):
 
     def to_project(self) -> Project:
         self._stash_graph()
-        datasets = [DatasetRecord(key, str(ds.path or ""), ds.df, [f.to_dict() for f in ds.functions])
+        datasets = [DatasetRecord(key, str(ds.path or ""), ds.df, [f.to_dict() for f in ds.functions],
+                                  ds.region.to_dict() if ds.region else None)
                     for key, ds in self.registry.datasets.items()]
         return Project(datasets, list(self.graphs), self.active_graph, self.figure_tab.to_dict())
 
@@ -1136,7 +1161,8 @@ class MainWindow(QMainWindow):
         self.registry.clear()
         for d in project.datasets:
             self.registry.add(d.key, d.df, d.source or None,
-                              [ColumnFunction.from_dict(f) for f in d.functions])
+                              [ColumnFunction.from_dict(f) for f in d.functions],
+                              TableRegion.from_dict(d.region) if d.region else None)
         self.graphs = project.graphs or [GraphDoc("Graph 1", ChartSpec().to_dict())]
         self._updating = True
         self.dataset_combo.clear()
