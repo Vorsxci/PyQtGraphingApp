@@ -65,6 +65,7 @@ The chart tools follow Excel's layout:
 | Edit data | **Data** sheet: type into cells (double-click or just start typing), `Ctrl+C`/`Ctrl+V` to and from Excel (pasting grows the table as needed), `Delete` clears. Right-click a cell or a row/column header to insert, delete or rename rows and columns. **New Table** starts an empty sheet to paste into. `Ctrl+Z` on the Data sheet undoes data edits |
 | Summary columns | Right-click › **Add Function…** (or the button): Average, Standard deviation, SEM, Median, Min, Max, Sum or Count of the columns you tick, row by row. Tick *Also add its standard deviation* to get a matching `<name> stdev` column that is linked as error bars. Function columns (shaded, marked ƒ) update whenever their inputs change; right-click to *Edit Function…* or *Convert to Values* |
 | Compose a figure | **Figure** sheet: *Insert Graph* (live: it redraws when the graph or its data changes, at its size on the page so fonts keep their point size), *Image…* (or drag a file in, or `Ctrl+V` a copied picture), *Text* (double-click to edit), *Shapes* (rectangle, rounded rectangle, ellipse, line, arrow). Drag to move, drag the handles to resize (`Shift` keeps proportions; pictures keep them by default), `Ctrl+D` duplicates, `Delete` removes, *Bring to Front / Send to Back*. With nothing selected, the panel on the right sets the page: free size in mm or a preset (single/1.5/double column, A4, Letter, 16:9), *Scale content with the page*, *Fit Page to Content* (crop), background (white, any colour, or No Fill). Select an item for its colours, line width, font and exact position/size in mm. `Ctrl+wheel` zooms |
+| Arrange a figure | *Arrange ▾*: align left/center/right/top/middle/bottom (to each other, or tick *Align to Page*), distribute horizontally/vertically, *Same Size*, and **Layout Template** (1×2, 2×2, 3×3, …) which places your graphs in an even grid on the page, adding open graphs to fill empty cells. Arrow keys nudge by 1 pt (`Shift`: 10 pt). *Panel Labels ▾* labels the graphs A, B, C… in reading order (or a, (A), (a), A., a)); choosing again relabels after you rearrange |
 | Export a figure | *Export Figure…*: **PNG** at the DPI you choose (transparent if the page background is No Fill), **JPG**, or **SVG** (graphs stay matplotlib vectors, text stays text). The page size is the exported size |
 | Several graphs at once | Graph sub-tabs above the chart: **+** (`Ctrl+Shift+N`) adds one, double-click to rename, drag to reorder, right-click to duplicate or close. Each graph keeps its own settings and undo history |
 | Save the whole session | *File › Save Project* (`Ctrl+S`) writes one `.pgs` file holding the data and every graph; *Open Project…* (`Ctrl+Shift+O`) or dropping a `.pgs` on the exe reopens it. Your original CSVs are never modified |
@@ -91,6 +92,8 @@ Untick **Live update** for big files and press **Render** when ready.
 ![Add Function](docs/screenshot-add-function.png)
 
 ![The Figure sheet](docs/screenshot-figure.png)
+
+![A 2 × 2 layout template with panel labels](docs/screenshot-figure-template.png)
 
 ![Tools: pinned point values, text and highlighter](docs/screenshot-tools.png)
 

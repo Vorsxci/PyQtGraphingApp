@@ -158,6 +158,20 @@ class FigureView(QGraphicsView):
         super().mouseReleaseEvent(e)
         self.released.emit()
 
+    nudged = pyqtSignal(float, float)
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        focus = self.scene().focusItem()
+        editing = isinstance(focus, QGraphicsTextItem) and \
+            focus.textInteractionFlags() != Qt.TextInteractionFlag.NoTextInteraction
+        step = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+                Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}.get(e.key())
+        if step and not editing and self.scene().selectedItems():
+            n = 10.0 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1.0
+            self.nudged.emit(step[0] * n, step[1] * n)  # points: 1 pt, or 10 pt with Shift
+            return
+        super().keyPressEvent(e)
+
     def dragEnterEvent(self, e) -> None:  # noqa: N802
         if e.mimeData().hasUrls() or e.mimeData().hasImage():
             e.acceptProposedAction()
@@ -524,6 +538,7 @@ class TextItem(QGraphicsTextItem):
         self.size = size
         self.bold = False
         self.family = "Arial"
+        self.panel_label = False  # made by "Panel Labels"; replaced when relabelling
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
                       | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
                       | QGraphicsItem.GraphicsItemFlag.ItemIsFocusable)
@@ -573,7 +588,16 @@ class TextItem(QGraphicsTextItem):
         return {"type": "text", "x": round(self.pos().x(), 3), "y": round(self.pos().y(), 3),
                 "text": self.toPlainText(), "size": self.size, "color": self.color,
                 "bold": self.bold, "family": self.family,
-                "width": round(self.textWidth(), 3)}
+                "width": round(self.textWidth(), 3), "panel_label": self.panel_label}
+
+
+PANEL_STYLES = ("A", "a", "(A)", "(a)", "A.", "a)")
+
+
+def _panel_text(style: str, n: int) -> str:
+    letter = chr(ord("A") + n % 26) * (n // 26 + 1)
+    letter = letter if any(c == "A" for c in style) else letter.lower()
+    return style.replace("A", letter).replace("a", letter)
 
 
 def _layout_dpi() -> float:
@@ -604,6 +628,7 @@ def item_from_dict(d: dict):
         item.color = d.get("color", "#000000")
         item.bold = bool(d.get("bold"))
         item.family = d.get("family", "Arial")
+        item.panel_label = bool(d.get("panel_label"))
         item.apply_style()
         if d.get("width", -1) and d.get("width", -1) > 0:
             item.setTextWidth(d["width"])
@@ -639,6 +664,7 @@ class FigureTab(QWidget):
         self.view = FigureView(self.scene)
         self.view.released.connect(self._after_mouse)
         self.view.filesDropped.connect(self._files_dropped)
+        self.view.nudged.connect(self.nudge)
         self.scene.selectionChanged.connect(self._rebuild_panel)
         self._undo: list[dict] = []
         self._redo: list[dict] = []
@@ -647,12 +673,13 @@ class FigureTab(QWidget):
         self._build_toolbar()
         self.panel_host = QScrollArea()
         self.panel_host.setWidgetResizable(True)
-        self.panel_host.setMinimumWidth(250)
+        self.panel_host.setMinimumWidth(290)
+        self.panel_host.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.view)
         split.addWidget(self.panel_host)
         split.setStretchFactor(0, 1)
-        split.setSizes([900, 280])
+        split.setSizes([900, 320])
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.toolbar)
@@ -699,6 +726,44 @@ class FigureTab(QWidget):
         shapes.setMenu(m)
         tb.addWidget(shapes)
         tb.addAction("Paste", self.paste)
+        tb.addSeparator()
+        arrange = QToolButton()
+        arrange.setText("Arrange")
+        arrange.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(self)
+        self.act_align_page = QAction("Align to Page", self, checkable=True)
+        self.act_align_page.setToolTip("Align to the page instead of to each other")
+        for label, mode in (("Align Left", "left"), ("Align Center", "hcenter"), ("Align Right", "right"),
+                            (None, None), ("Align Top", "top"), ("Align Middle", "vcenter"),
+                            ("Align Bottom", "bottom")):
+            if label is None:
+                m.addSeparator()
+                continue
+            m.addAction(label, lambda mode=mode: self.align(mode, self.act_align_page.isChecked()))
+        m.addSeparator()
+        m.addAction("Distribute Horizontally", lambda: self.distribute("h"))
+        m.addAction("Distribute Vertically", lambda: self.distribute("v"))
+        m.addAction("Same Size", self.same_size)
+        m.addSeparator()
+        m.addAction(self.act_align_page)
+        m.addSeparator()
+        grid = m.addMenu("Layout Template")
+        for rows, cols in ((1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (2, 2), (2, 3), (3, 2), (3, 3)):
+            grid.addAction(f"{rows} row{'s' if rows > 1 else ''} × {cols} column{'s' if cols > 1 else ''}",
+                           lambda r=rows, c=cols: self.arrange_grid(r, c))
+        arrange.setMenu(m)
+        tb.addWidget(arrange)
+        labels = QToolButton()
+        labels.setText("Panel Labels")
+        labels.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(self)
+        for style in PANEL_STYLES:
+            m.addAction(" ".join(_panel_text(style, i) for i in range(3)) + " …",
+                        lambda st=style: self.add_panel_labels(st))
+        m.addSeparator()
+        m.addAction("Remove Panel Labels", self.remove_panel_labels)
+        labels.setMenu(m)
+        tb.addWidget(labels)
         tb.addSeparator()
         tb.addAction("Bring to Front", lambda: self.restack(front=True))
         tb.addAction("Send to Back", lambda: self.restack(front=False))
@@ -884,6 +949,157 @@ class FigureTab(QWidget):
         self._sync_geometry_fields()
 
     # ------------------------------------------------------------------
+    # Arranging
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def item_rect(i) -> QRectF:
+        """The visible box of an item in page coordinates."""
+        if isinstance(i, BoxItem):
+            return QRectF(i.pos().x(), i.pos().y(), i.w, i.h)
+        if isinstance(i, LineItem):
+            return QRectF(i.pos() + i.p1, i.pos() + i.p2).normalized()
+        return i.mapRectToScene(i.boundingRect())
+
+    def nudge(self, dx: float, dy: float) -> None:
+        for i in self.selected():
+            i.moveBy(dx, dy)
+        self._commit()
+        self._sync_geometry_fields()
+
+    def align(self, mode: str, to_page: bool = False) -> None:
+        sel = self.selected()
+        if not sel:
+            return
+        rects = [self.item_rect(i) for i in sel]
+        if to_page or len(sel) == 1:
+            ref = self.page.rect()
+        else:
+            ref = QRectF(rects[0])
+            for r in rects[1:]:
+                ref = ref.united(r)
+        for i, r in zip(sel, rects):
+            dx = dy = 0.0
+            if mode == "left":
+                dx = ref.left() - r.left()
+            elif mode == "right":
+                dx = ref.right() - r.right()
+            elif mode == "hcenter":
+                dx = ref.center().x() - r.center().x()
+            elif mode == "top":
+                dy = ref.top() - r.top()
+            elif mode == "bottom":
+                dy = ref.bottom() - r.bottom()
+            elif mode == "vcenter":
+                dy = ref.center().y() - r.center().y()
+            i.moveBy(dx, dy)
+        self._commit()
+        self._sync_geometry_fields()
+
+    def distribute(self, axis: str) -> None:
+        """Equal gaps between three or more selected items."""
+        sel = self.selected()
+        if len(sel) < 3:
+            self.status.emit("Select three or more items to distribute them")
+            return
+        horiz = axis == "h"
+        pairs = sorted(((self.item_rect(i), i) for i in sel),
+                       key=lambda p: p[0].left() if horiz else p[0].top())
+        first, last = pairs[0][0], pairs[-1][0]
+        span = (last.right() - first.left()) if horiz else (last.bottom() - first.top())
+        total = sum(r.width() if horiz else r.height() for r, _ in pairs)
+        gap = (span - total) / (len(pairs) - 1)
+        pos = first.left() if horiz else first.top()
+        for r, i in pairs:
+            if horiz:
+                i.moveBy(pos - r.left(), 0)
+                pos += r.width() + gap
+            else:
+                i.moveBy(0, pos - r.top())
+                pos += r.height() + gap
+        self._commit()
+
+    def same_size(self) -> None:
+        """Make the selected boxes the size of the first one selected (graphs: same plot size)."""
+        boxes = [i for i in self.selected() if isinstance(i, BoxItem)]
+        if len(boxes) < 2:
+            return
+        ref = boxes[0]
+        for b in boxes[1:]:
+            b.set_geometry(b.pos().x(), b.pos().y(), ref.w, ref.h)
+        self.refresh_graphs()
+        self._commit()
+
+    def arrange_grid(self, rows: int, cols: int, margin_mm: float = 3.0, gap_mm: float = 4.0) -> None:
+        """Layout template: place the graphs (selected ones, else all) in a grid on the page.
+
+        Missing graphs are added from the open graphs, in tab order, to fill the cells.
+        """
+        graphs = [i for i in self.selected() if isinstance(i, GraphItem)] or \
+            [i for i in self.items() if isinstance(i, GraphItem)]
+        graphs.sort(key=lambda g: (round(g.pos().y() / 20), g.pos().x()))
+        used = {g.uid for g in graphs}
+        for uid, _name in self.provider.graphs():
+            if len(graphs) >= rows * cols:
+                break
+            if uid not in used:
+                item = GraphItem(uid)
+                self.scene.addItem(item)
+                item.setZValue(self._top_z() + 1)
+                graphs.append(item)
+        if not graphs:
+            self.status.emit("Make a graph first: the template places your graphs")
+            return
+        rows = max(rows, -(-len(graphs) // cols))
+        page = self.page.rect()
+        m, g = margin_mm * MM, gap_mm * MM
+        cw = (page.width() - 2 * m - (cols - 1) * g) / cols
+        ch = (page.height() - 2 * m - (rows - 1) * g) / rows
+        for n, item in enumerate(graphs):
+            r, c = divmod(n, cols)
+            item.set_geometry(m + c * (cw + g), m + r * (ch + g), cw, ch)
+        self.refresh_graphs()
+        self._commit()
+        self.status.emit(f"Arranged {len(graphs)} graph{'s' if len(graphs) > 1 else ''} in {rows} × {cols}")
+
+    def remove_panel_labels(self, commit: bool = True) -> None:
+        for i in self.items():
+            if isinstance(i, TextItem) and i.panel_label:
+                self.scene.removeItem(i)
+        if commit:
+            self._commit()
+
+    def add_panel_labels(self, style: str = "A", size: float = 12.0, bold: bool = True) -> list:
+        """Label each graph (A, B, C… reading order) at its top-left corner."""
+        self.remove_panel_labels(commit=False)
+        graphs = [i for i in self.items() if isinstance(i, GraphItem)]
+        # Reading order: rows top to bottom (items within ~a third of a graph's height
+        # share a row), then left to right.
+        graphs.sort(key=lambda gi: gi.pos().y())
+        rows: list[list] = []
+        for gi in graphs:
+            if rows and abs(gi.pos().y() - rows[-1][0].pos().y()) < gi.h / 3:
+                rows[-1].append(gi)
+            else:
+                rows.append([gi])
+        ordered = [gi for row in rows for gi in sorted(row, key=lambda x: x.pos().x())]
+        labels = []
+        for n, gi in enumerate(ordered):
+            t = TextItem(_panel_text(style, n), size)
+            t.bold = bold
+            t.panel_label = True
+            t.apply_style()
+            t.setPos(gi.pos().x(), gi.pos().y())
+            self.scene.addItem(t)
+            t.setZValue(self._top_z() + 1)
+            t.editingFinished.connect(self._commit)
+            labels.append(t)
+        self._commit()
+        if not labels:
+            self.status.emit("Insert some graphs first; each graph gets a label")
+        return labels
+
+    # ------------------------------------------------------------------
     # Graphs
     # ------------------------------------------------------------------
 
@@ -927,6 +1143,7 @@ class FigureTab(QWidget):
         self.page.setRect(new)
         self.scene.setSceneRect(new.adjusted(-400, -400, 400, 400))
         self._commit()
+        self._refresh_page_panel()
 
     @staticmethod
     def _scale_item(i, f: float) -> None:
@@ -957,6 +1174,13 @@ class FigureTab(QWidget):
         self.page.setRect(QRectF(0, 0, box.width() + 2 * m, box.height() + 2 * m))
         self.scene.setSceneRect(self.page.rect().adjusted(-400, -400, 400, 400))
         self._commit()
+        self._refresh_page_panel()
+
+    def _refresh_page_panel(self) -> None:
+        """Show the new page size if the page settings are on screen."""
+        if hasattr(self, "panel_host") and not self.selected():
+            from PyQt6.QtCore import QTimer
+            QTimer.singleShot(0, self._rebuild_panel)  # not while one of its own fields is signalling
 
     def set_background(self, color: str | None) -> None:
         self.page.background = color or "#ffffff"
@@ -1206,10 +1430,11 @@ class FigureTab(QWidget):
         height = self._spin(h_mm, 5, 2000, " mm")
         scale = QCheckBox("Scale content with the page")
         scale.setToolTip("When the page size changes, shrink or grow everything on it to match")
+        scale.setChecked(getattr(self, "_scale_content", False))
+        scale.toggled.connect(lambda v: setattr(self, "_scale_content", v))
 
         def apply_size() -> None:
             self.set_page_size(width.value(), height.value(), scale.isChecked())
-            self._rebuild_panel()
 
         def apply_preset(name: str) -> None:
             if name in PAGE_PRESETS:
@@ -1230,7 +1455,7 @@ class FigureTab(QWidget):
         form.addRow(scale)
         crop = QPushButton("Fit Page to Content")
         crop.setToolTip("Crop the page to what is on it (plus a 2 mm margin)")
-        crop.clicked.connect(lambda: (self.fit_page_to_content(), self._rebuild_panel()))
+        crop.clicked.connect(lambda: self.fit_page_to_content())
         form.addRow(crop)
         bg = ColorButton(self.page.background, allow_auto=False, allow_none=True)
         bg.colorChanged.connect(self.set_background)
