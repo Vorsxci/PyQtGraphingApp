@@ -21,7 +21,6 @@ from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -30,11 +29,8 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QPushButton,
-    QRadioButton,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -46,8 +42,11 @@ from .data_functions import (
     apply_functions,
     column_letters,
     default_name,
+    formula_cells,
     parse_range,
     rename_in_functions,
+    rows_deleted,
+    rows_inserted,
 )
 
 FUNCTION_BG = QColor("#eef3fb")
@@ -113,14 +112,19 @@ class DataFrameModel(QAbstractTableModel):
     def __init__(self, df: pd.DataFrame | None = None, parent=None) -> None:
         super().__init__(parent)
         self._df = df if df is not None else pd.DataFrame()
-        self._functions: set[str] = set()
+        self._cells: dict[tuple[int, str], ColumnFunction] = {}  # cells filled by a function
+        self._fn_columns: set[str] = set()
         self.editor = None  # callable(row, col, text) -> bool, set by DataTab
 
-    def set_frame(self, df: pd.DataFrame | None, functions: set[str] | None = None) -> None:
+    def set_frame(self, df: pd.DataFrame | None, functions: list | None = None) -> None:
         self.beginResetModel()
         self._df = df if df is not None else pd.DataFrame()
-        self._functions = set(functions or ())
+        self.set_functions(functions)
         self.endResetModel()
+
+    def set_functions(self, functions: list | None) -> None:
+        self._cells = formula_cells(list(functions or []), len(self._df))
+        self._fn_columns = {name for _r, name in self._cells}
 
     def refresh_values(self) -> None:
         """Cells changed but the shape didn't: repaint without losing the selection."""
@@ -131,8 +135,10 @@ class DataFrameModel(QAbstractTableModel):
     def frame(self) -> pd.DataFrame:
         return self._df
 
-    def is_function(self, col: int) -> bool:
-        return 0 <= col < self._df.shape[1] and str(self._df.columns[col]) in self._functions
+    def function_at(self, row: int, col: int) -> ColumnFunction | None:
+        if not (0 <= col < self._df.shape[1]):
+            return None
+        return self._cells.get((row, str(self._df.columns[col])))
 
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802 (Qt API)
         return 0 if parent.isValid() else len(self._df)
@@ -142,7 +148,7 @@ class DataFrameModel(QAbstractTableModel):
 
     def flags(self, index):
         f = super().flags(index)
-        if index.isValid() and not self.is_function(index.column()) and self.editor:
+        if index.isValid() and self.editor:
             f |= Qt.ItemFlag.ItemIsEditable
         return f
 
@@ -162,8 +168,11 @@ class DataFrameModel(QAbstractTableModel):
             numeric = pd.api.types.is_numeric_dtype(self._df.dtypes.iloc[index.column()])
             return (Qt.AlignmentFlag.AlignRight if numeric else Qt.AlignmentFlag.AlignLeft) \
                 | Qt.AlignmentFlag.AlignVCenter
+        if role == Qt.ItemDataRole.ToolTipRole:
+            f = self.function_at(index.row(), index.column())
+            return f"= {f.describe([str(c) for c in self._df.columns])}" if f else None
         if role == Qt.ItemDataRole.BackgroundRole:
-            if self.is_function(index.column()):
+            if self.function_at(index.row(), index.column()):
                 return FUNCTION_BG
             if pd.isna(value):
                 return MISSING_BG  # make gaps easy to spot
@@ -181,57 +190,46 @@ class DataFrameModel(QAbstractTableModel):
             if section >= self._df.shape[1]:
                 return None
             name = str(self._df.columns[section])
-            mark = "  ƒ" if name in self._functions else ""
+            mark = "  ƒ" if name in self._fn_columns else ""
             return f"{_excel_letters(section)}{mark}\n{name}"
         return str(section + 1)
 
 
 class FunctionDialog(QDialog):
-    """Pick a function and what it summarises: whole columns (row by row), or an
-    Excel-style range of cells (select it in the table while this is open)."""
+    """Like a simple Excel "=": pick a function and a range of cells; the result
+    goes in the cell that was selected. Drag across cells in the table while
+    this is open to choose the range (or type one like B2:B7)."""
 
-    def __init__(self, columns: list[str], existing: list[str], preset: ColumnFunction | None = None,
-                 selected: list[str] | None = None, n_rows: int = 0, selection_range: str = "",
-                 parent=None) -> None:
+    def __init__(self, all_columns: list[str], numeric: list[str], n_rows: int,
+                 target_col: str | None, target_row: int, default_range: str = "",
+                 preset: ColumnFunction | None = None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit Function" if preset else "Add Function")
-        self._all = list(existing)  # every column, in table order (for B2:D7 letters)
-        self._numeric = list(columns)
+        self.setMinimumWidth(380)
+        self._all = list(all_columns)
+        self._numeric = list(numeric)
         self._n_rows = n_rows
-        self._existing = [c for c in existing if not preset or c != preset.name]
-        self._name_edited = bool(preset)
+        self.target_col = target_col  # None: a new column at the end
+        self.target_row = target_row
+        self._name_edited = False
+
         self.func = QComboBox()
         self.func.addItems(list(FUNCTIONS))
-
-        self.use_columns = QRadioButton("Whole columns (one result per row)")
-        self.use_range = QRadioButton("A range of cells")
-        self.cols = QListWidget()
-        self.cols.setMinimumHeight(140)
-        picked = set(preset.columns if preset else (selected or []))
-        for c in columns:
-            if preset and c == preset.name:
-                continue
-            item = QListWidgetItem(c)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if c in picked else Qt.CheckState.Unchecked)
-            self.cols.addItem(item)
-        self.range_edit = QLineEdit()
-        self.range_edit.setPlaceholderText("e.g. B2:D7")
-        self.range_hint = QLabel("Drag across cells in the table while this window is open, "
-                                 "or type a range like B2:D7.")
-        self.range_hint.setWordWrap(True)
-        self.range_hint.setStyleSheet("color: #666;")
-        self.range_result = QComboBox()
-        self.range_result.addItem("One result per row", "row")
-        self.range_result.addItem("One result for the whole range", "total")
+        self.range_edit = QLineEdit(default_range)
+        self.range_edit.setPlaceholderText("e.g. B2:B7")
+        hint = QLabel("Drag across cells in the table while this window is open, or type a range.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #666;")
         self.range_info = QLabel()
         self.range_info.setStyleSheet("color: #555;")
-
+        self.range_info.setWordWrap(True)
+        self.result = QComboBox()
+        self.result.addItem("One value", "total")
+        self.result.addItem("One per row (fills down the column)", "row")
+        self.where = QLabel()
+        self.where.setWordWrap(True)
         self.name = QLineEdit()
         self.name.textEdited.connect(lambda _t: setattr(self, "_name_edited", True))
-        self.with_sd = QCheckBox("Also add its standard deviation (linked as error bars)")
-        self.with_sd.setChecked(not preset)
-        self.with_sd.setVisible(not preset)
         self.msg = QLabel()
         self.msg.setStyleSheet("color: #b00;")
         self.msg.setWordWrap(True)
@@ -242,112 +240,102 @@ class FunctionDialog(QDialog):
 
         form = QFormLayout(self)
         form.addRow("Function", self.func)
-        form.addRow(QLabel("<b>Of</b>"))
-        form.addRow(self.use_columns)
-        form.addRow(self.cols)
-        form.addRow(self.use_range)
-        form.addRow("Range", self.range_edit)
-        form.addRow(self.range_hint)
-        form.addRow("Result", self.range_result)
-        form.addRow(self.range_info)
-        hint = QLabel("Kept up to date when the data changes.")
-        hint.setStyleSheet("color: #666;")
+        form.addRow("Of cells", self.range_edit)
         form.addRow(hint)
-        form.addRow("New column name", self.name)
-        form.addRow(self.with_sd)
+        form.addRow(self.range_info)
+        form.addRow("Result", self.result)
+        form.addRow(self.where)
+        if target_col is None:
+            form.addRow("New column name", self.name)
+        self.name.setVisible(target_col is None)
+        note = QLabel("Stays up to date when the data changes. Typing over the result replaces it.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666;")
+        form.addRow(note)
         form.addRow(self.msg)
         form.addRow(buttons)
 
         if preset:
             self.func.setCurrentText(preset.func)
-            self.name.setText(preset.name)
-        if preset and preset.rows:
-            a = existing.index(preset.columns[0]) if preset.columns and preset.columns[0] in existing else 0
-            b = existing.index(preset.columns[-1]) if preset.columns and preset.columns[-1] in existing else a
-            self.range_edit.setText(f"{column_letters(a)}{preset.rows[0] + 1}:{column_letters(b)}{preset.rows[1] + 1}")
-            self.range_result.setCurrentIndex(max(0, self.range_result.findData(preset.mode)))
-            self.use_range.setChecked(True)
-        elif selection_range and not preset:
-            self.range_edit.setText(selection_range)
-            self.use_columns.setChecked(True)
-        else:
-            self.use_columns.setChecked(True)
+            self.result.setCurrentIndex(max(0, self.result.findData(preset.mode)))
+            self.range_edit.setText(self._range_text(preset))
+            self.result.setEnabled(False)  # edits keep where the results go
         self.func.currentTextChanged.connect(self._update)
-        self.cols.itemChanged.connect(self._update)
-        self.use_columns.toggled.connect(self._update)
         self.range_edit.textChanged.connect(self._update)
-        self.range_result.currentIndexChanged.connect(self._update)
+        self.result.currentIndexChanged.connect(self._update)
         self._update()
 
-    # -- range ---------------------------------------------------------
+    def _range_text(self, f: ColumnFunction) -> str:
+        if not f.columns or any(c not in self._all for c in f.columns):
+            return ""
+        a, b = self._all.index(f.columns[0]), self._all.index(f.columns[-1])
+        if f.rows:
+            return f"{column_letters(a)}{f.rows[0] + 1}:{column_letters(b)}{f.rows[1] + 1}"
+        return f"{column_letters(a)}:{column_letters(b)}"
+
     def set_selection_range(self, text: str) -> None:
-        """The table selection changed: use it as the range (Excel's RefEdit behaviour)."""
-        if text and self.isVisible() and self.use_range.isChecked():
+        """The table selection changed: use it as the range (like Excel)."""
+        if text and self.isVisible():
             self.range_edit.setText(text)
 
-    def _parsed_range(self):
+    def _parsed(self):
         return parse_range(self.range_edit.text(), self._all, self._n_rows)
 
     def picked(self) -> list[str]:
-        if self.use_range.isChecked():
-            try:
-                cols, _rows = self._parsed_range()
-            except ValueError:
-                return []
-            return cols
-        return [self.cols.item(i).text() for i in range(self.cols.count())
-                if self.cols.item(i).checkState() == Qt.CheckState.Checked]
+        try:
+            return self._parsed()[0]
+        except ValueError:
+            return []
+
+    def _target_letter(self) -> str:
+        if self.target_col is None:
+            return column_letters(len(self._all))
+        return column_letters(self._all.index(self.target_col))
 
     def _update(self, *_a) -> None:
-        in_range = self.use_range.isChecked()
-        self.cols.setEnabled(not in_range)
-        for w in (self.range_edit, self.range_result):
-            w.setEnabled(in_range)
         func = self.func.currentText()
-        if in_range:
-            try:
-                cols, rows = self._parsed_range()
-                rows_txt = f"rows {rows[0] + 1}-{rows[1] + 1}" if rows else "all rows"
-                text = f"{', '.join(cols)}; {rows_txt}"
-                bad = [c for c in cols if c not in self._numeric]
-                if bad:
-                    text += f"  (not numbers: {', '.join(bad)})"
-                self.range_info.setText(text)
-            except ValueError as exc:
-                self.range_info.setText(str(exc))
+        try:
+            cols, rows = self._parsed()
+            info = f"{', '.join(cols)}; " + (f"rows {rows[0] + 1}-{rows[1] + 1}" if rows else "all rows")
+            bad = [c for c in cols if c not in self._numeric]
+            if bad:
+                info += f"  (not numbers: {', '.join(bad)})"
+        except ValueError as exc:
+            cols, rows, info = [], None, str(exc) if self.range_edit.text().strip() else ""
+        self.range_info.setText(info)
+        letter = self._target_letter()
+        if self.result.currentData() == "total":
+            self.where.setText(f"Result goes in <b>{letter}{self.target_row + 1}</b>")
         else:
-            self.range_info.setText("")
-        if not self._name_edited:
-            self.name.setText(default_name(func, self.picked(), self._existing))
-        self.with_sd.setEnabled(func in ("Average", "Median"))
-        self.ok.setEnabled(bool(self.picked()))
-
-    def wants_sd(self) -> bool:
-        return not self.with_sd.isHidden() and self.with_sd.isEnabled() and self.with_sd.isChecked()
+            span = f"{letter}{rows[0] + 1}:{letter}{rows[1] + 1}" if rows else f"column {letter}"
+            self.where.setText(f"Results go in <b>{span}</b>, one per row of the range")
+        if self.target_col is None and not self._name_edited:
+            self.name.setText(default_name(func, cols, self._all))
+        self.ok.setEnabled(bool(cols))
 
     def _accept(self) -> None:
-        name = self.name.text().strip()
+        name = self.target_col or self.name.text().strip()
+        try:
+            cols, rows = self._parsed()
+        except ValueError as exc:
+            self.msg.setText(str(exc))
+            return
         if not name:
-            self.msg.setText("Give the column a name.")
-        elif name in self._existing:
+            self.msg.setText("Give the new column a name.")
+        elif self.target_col is None and name in self._all:
             self.msg.setText(f'There is already a column called "{name}".')
-        elif self.wants_sd() and f"{name} stdev" in self._existing:
-            self.msg.setText(f'There is already a column called "{name} stdev".')
-        elif name in self.picked():
-            self.msg.setText("A function can't use its own column.")
+        elif name in cols and (self.result.currentData() == "row" or rows is None
+                               or rows[0] <= self.target_row <= rows[1]):
+            self.msg.setText("The result can't go inside the range it summarises.")
         else:
             self.accept()
 
     def results(self) -> list[ColumnFunction]:
-        name = self.name.text().strip()
-        rows, mode = None, "row"
-        if self.use_range.isChecked():
-            _cols, rows = self._parsed_range()
-            mode = self.range_result.currentData()
-        out = [ColumnFunction(name, self.func.currentText(), self.picked(), rows, mode)]
-        if self.wants_sd():
-            out.append(ColumnFunction(f"{name} stdev", "Standard deviation", self.picked(), rows, mode))
-        return out
+        cols, rows = self._parsed()
+        mode = self.result.currentData()
+        name = self.target_col or self.name.text().strip()
+        return [ColumnFunction(name, self.func.currentText(), cols, rows, mode,
+                               self.target_row if mode == "total" else None)]
 
 
 class DataTab(QWidget):
@@ -443,7 +431,7 @@ class DataTab(QWidget):
     def _show(self, key: str) -> None:
         ds = self.registry.datasets.get(key)
         if ds is not None:
-            self.model.set_frame(ds.df, {f.name for f in ds.functions})
+            self.model.set_frame(ds.df, ds.functions)
         else:
             self.model.set_frame(None)
         self._update_info()
@@ -456,7 +444,7 @@ class DataTab(QWidget):
         text = f"{len(ds.df):,} rows × {ds.df.shape[1]} columns"
         if ds.functions:
             n = len(ds.functions)
-            text += f"  ·  {n} function column{'s' if n > 1 else ''} (ƒ)"
+            text += f"  ·  {n} function{'s' if n > 1 else ''} (shaded cells; hover to see)"
         self.info.setText(text)
 
     # ------------------------------------------------------------------
@@ -480,8 +468,9 @@ class DataTab(QWidget):
         except Exception as exc:  # noqa: BLE001
             self.status.emit(f"Function columns: {exc}")
         if structural:
-            self.model.set_frame(ds.df, {f.name for f in ds.functions})
+            self.model.set_frame(ds.df, ds.functions)
         else:
+            self.model.set_functions(ds.functions)
             self.model.refresh_values()
         self._update_info()
         self.dataEdited.emit(self.key)
@@ -518,17 +507,34 @@ class DataTab(QWidget):
 
     # -- cells ---------------------------------------------------------
 
+    def _take_over(self, row: int, col: int) -> bool:
+        """Typing into a function's result cell replaces the function (like Excel).
+        Returns False for cells of a one-per-row function, which can't be typed over."""
+        f = self.model.function_at(row, col)
+        if f is None:
+            return True
+        if f.mode == "row":
+            self.status.emit(f'This cell is one of the results of "{f.describe()}". '
+                             "Right-click › Convert to Values first to type over it.")
+            return False
+        self.dataset.functions.remove(f)
+        return True
+
     def edit_cell(self, row: int, col: int, text: str) -> bool:
         ds = self.dataset
-        if ds is None or self.model.is_function(col):
+        if ds is None:
             return False
-        before = ds.df.copy()
+        before, funcs_before = ds.df.copy(), [ColumnFunction.from_dict(f.to_dict()) for f in ds.functions]
+        had_function = self.model.function_at(row, col) is not None
+        if not self._take_over(row, col):
+            return False
         if not set_cell(ds.df, row, col, text):
+            ds.functions = funcs_before
             self.status.emit(f'"{text}" is not a number; column "{ds.df.columns[col]}" holds numbers')
             return False
-        if ds.df.equals(before) and (before.dtypes == ds.df.dtypes).all():
+        if not had_function and ds.df.equals(before) and (before.dtypes == ds.df.dtypes).all():
             return True
-        self._push_undo(self.key, before, ds.functions)
+        self._push_undo(self.key, before, funcs_before)
         self._changed(structural=before.dtypes.iloc[col] != ds.df.dtypes.iloc[col])
         return True
 
@@ -565,25 +571,35 @@ class DataTab(QWidget):
         if len(ds.df) < r0 + len(grid):
             self._append_blank_rows(r0 + len(grid) - len(ds.df))
         df = ds.df
-        funcs = {f.name for f in ds.functions}
+        self.model.set_frame(df, ds.functions)
         skipped = 0
         for i, line in enumerate(grid):
             for j, cell in enumerate(line):
-                if str(df.columns[c0 + j]) in funcs:
+                f = self.model.function_at(r0 + i, c0 + j)
+                if f is not None and f.mode == "row":
                     skipped += 1
                     continue
+                if f is not None:
+                    ds.functions.remove(f)
+                    self.model.set_functions(ds.functions)
                 set_cell(df, r0 + i, c0 + j, cell, lenient=True)
         self._changed(structural=True)
         self.table.setCurrentIndex(self.model.index(r0, c0))
         if skipped:
-            self.status.emit("Function columns (ƒ) are worked out for you; pasted values there were skipped")
+            self.status.emit("Cells filled by a one-per-row function were skipped")
 
     def clear_selection(self) -> None:
-        cells = [(r, c) for r, c in self._selected_cells() if not self.model.is_function(c)]
-        if not cells or self.dataset is None:
+        if self.dataset is None:
+            return
+        cells = [(r, c) for r, c in self._selected_cells()
+                 if (f := self.model.function_at(r, c)) is None or f.mode == "total"]
+        if not cells:
             return
         self._snapshot()
         for r, c in cells:
+            f = self.model.function_at(r, c)
+            if f is not None and f in self.dataset.functions:
+                self.dataset.functions.remove(f)  # clearing a result removes its function
             set_cell(self.dataset.df, r, c, "")
         self._changed(structural=False)
 
@@ -611,6 +627,7 @@ class DataTab(QWidget):
         df = ds.df
         at = max(0, min(at, len(df)))
         ds.df = pd.concat([df.iloc[:at], self._blank(df, count), df.iloc[at:]], ignore_index=True)
+        rows_inserted(ds.functions, at, count)
         self._changed(structural=True)
 
     def delete_rows(self, rows: list[int]) -> None:
@@ -619,6 +636,7 @@ class DataTab(QWidget):
             return
         self._snapshot()
         ds.df = ds.df.drop(index=ds.df.index[sorted(set(rows))]).reset_index(drop=True)
+        ds.functions = rows_deleted(ds.functions, rows)
         self._changed(structural=True)
 
     # -- columns -------------------------------------------------------
@@ -686,27 +704,74 @@ class DataTab(QWidget):
         df = self.dataset.df
         return [str(c) for c in df.columns if str(c) != exclude and pd.api.types.is_numeric_dtype(df[c])]
 
-    def add_function(self, at: int | None = None, functions: list[ColumnFunction] | None = None) -> None:
-        """Add function column(s) after column ``at`` (default: the end)."""
+    def _autosum_range(self, row: int, col: int) -> str:
+        """Excel's AutoSum guess: the numbers just above the cell, else just left of it."""
+        df = self.dataset.df
+        if col >= df.shape[1]:
+            return ""
+
+        def is_num(r: int, c: int) -> bool:
+            return pd.notna(pd.to_numeric(pd.Series([df.iat[r, c]]), errors="coerce").iloc[0])
+
+        r = min(row, len(df)) - 1
+        top = None
+        while r >= 0 and is_num(r, col):
+            top, r = r, r - 1
+        if top is not None:
+            L = column_letters(col)
+            return f"{L}{top + 1}:{L}{min(row, len(df))}"
+        if row < len(df):
+            c, left = col - 1, None
+            while c >= 0 and is_num(row, c):
+                left, c = c, c - 1
+            if left is not None:
+                return f"{column_letters(left)}{row + 1}:{column_letters(col - 1)}{row + 1}"
+        return ""
+
+    def add_function(self, row: int | None = None, col: int | None = None,
+                     functions: list[ColumnFunction] | None = None) -> None:
+        """Put a live function's result in the selected cell (like Excel's "=").
+
+        With several cells selected, they are the range and the result goes in
+        the cell just below them. With nothing selected, it goes in a new column.
+        """
         ds = self.dataset
         if ds is None:
             return
         if functions is None:
-            cols = self.numeric_columns()
-            selected = {str(ds.df.columns[c]) for _, c in self._selected_cells()}
-            dlg = FunctionDialog(cols, list(map(str, ds.df.columns)),
-                                 selected=[c for c in cols if c in selected], n_rows=len(ds.df),
-                                 selection_range=self.selection_range(), parent=self)
-            self._open_dialog(dlg, lambda: self.add_function(at=at, functions=dlg.results()))
+            cells = self._selected_cells()
+            default = ""
+            if len(cells) > 1:  # a selected block: summarise it, result underneath
+                default = self.selection_range()
+                row = max(r for r, _ in cells) + 1
+                col = min(c for _, c in cells)
+            elif row is None or col is None:
+                cur = self.table.currentIndex()
+                row, col = (cur.row(), cur.column()) if cur.isValid() else (0, None)
+            if col is not None and not default:
+                default = self._autosum_range(row, col)
+            target = str(ds.df.columns[col]) if col is not None else None
+            dlg = FunctionDialog(list(map(str, ds.df.columns)), self.numeric_columns(), len(ds.df),
+                                 target, row, default, parent=self)
+            self._open_dialog(dlg, lambda: self.add_function(functions=dlg.results()))
             return
         self._snapshot()
-        pos = ds.df.shape[1] if at is None else at + 1
         for f in functions:
-            ds.df.insert(min(pos, ds.df.shape[1]), f.name, pd.Series(float("nan"), index=ds.df.index))
+            need = max(f.result_rows(10**9)[:1] or [0]) + 1 if f.mode == "total" else 0
+            if need > len(ds.df):
+                self._append_blank_rows(need - len(ds.df))
+            if f.name not in ds.df.columns:
+                ds.df[f.name] = pd.Series(float("nan"), index=ds.df.index)
+            mine = set(f.result_rows(len(ds.df)))
+            # A new function replaces any function already writing into the same cells.
+            ds.functions = [g for g in ds.functions
+                            if g.name != f.name or not mine & set(g.result_rows(len(ds.df)))]
             ds.functions.append(f)
-            pos += 1
         self._changed(structural=True)
-        self.status.emit("Added " + ", ".join(f'"{f.name}" = {f.describe()}' for f in functions))
+        cols = list(map(str, ds.df.columns))
+        self.status.emit("Added " + ", ".join(
+            f"{column_letters(cols.index(f.name))}"
+            f"{(f.result_rows(len(ds.df)) or [0])[0] + 1} = {f.describe(cols)}" for f in functions))
 
     def selection_range(self) -> str:
         """The selected cells as an Excel-style range ("B2:D7"), or ""."""
@@ -733,36 +798,28 @@ class DataTab(QWidget):
         self._dialog = dlg
         dlg.show()
 
-    def function_for(self, col: int) -> ColumnFunction | None:
-        ds = self.dataset
-        if ds is None or not self.model.is_function(col):
-            return None
-        name = str(ds.df.columns[col])
-        return next((f for f in ds.functions if f.name == name), None)
+    def function_at(self, row: int, col: int) -> ColumnFunction | None:
+        return self.model.function_at(row, col) if self.dataset is not None else None
 
-    def edit_function(self, col: int, new: ColumnFunction | None = None) -> None:
+    def edit_function(self, row: int, col: int, new: ColumnFunction | None = None) -> None:
         ds = self.dataset
-        f = self.function_for(col)
+        f = self.function_at(row, col)
         if f is None:
             return
         if new is None:
-            dlg = FunctionDialog(self.numeric_columns(exclude=f.name), list(map(str, ds.df.columns)),
-                                 preset=f, n_rows=len(ds.df), parent=self)
-            self._open_dialog(dlg, lambda: self.edit_function(col, dlg.results()[0]))
+            dlg = FunctionDialog(list(map(str, ds.df.columns)), self.numeric_columns(), len(ds.df),
+                                 f.name, f.cell if f.cell is not None else row, preset=f, parent=self)
+            self._open_dialog(dlg, lambda: self.edit_function(row, col, dlg.results()[0]))
             return
-        old_name = f.name
         self._snapshot()
-        f.func, f.columns = new.func, list(new.columns)
-        if new.name != old_name:
-            ds.df = ds.df.rename(columns={old_name: new.name})
-            rename_in_functions(ds.functions, old_name, new.name)
-            self.columnRenamed.emit(self.key, old_name, new.name)
+        f = self.function_at(row, col)  # same function, from the live list
+        f.func, f.columns, f.rows = new.func, list(new.columns), new.rows
         self._changed(structural=True)
 
-    def convert_to_values(self, col: int) -> None:
-        """Freeze a function column: keep its numbers, drop the recipe."""
+    def convert_to_values(self, row: int, col: int) -> None:
+        """Keep the numbers, drop the function."""
         ds = self.dataset
-        f = self.function_for(col)
+        f = self.function_at(row, col)
         if f is None:
             return
         self._snapshot()
@@ -796,14 +853,14 @@ class DataTab(QWidget):
         cols = sorted({c for _, c in self._selected_cells()})
         return cols if fallback in cols else [fallback]
 
-    def _add_function_actions(self, m: QMenu, col: int) -> None:
-        m.addAction("Add Function…", lambda: self.add_function(at=col))
-        f = self.function_for(col)
+    def _add_function_actions(self, m: QMenu, row: int | None, col: int | None) -> None:
+        m.addAction("Add Function…", lambda: self.add_function(row, col))
+        f = self.function_at(row, col) if row is not None and col is not None else None
         if f is not None:
-            info = m.addAction(f"ƒ  {f.describe()}")
+            info = m.addAction(f"=  {f.describe(list(map(str, self.dataset.df.columns)))}")
             info.setEnabled(False)
-            m.addAction("Edit Function…", lambda: self.edit_function(col))
-            m.addAction("Convert to Values", lambda: self.convert_to_values(col))
+            m.addAction("Edit Function…", lambda: self.edit_function(row, col))
+            m.addAction("Convert to Values", lambda: self.convert_to_values(row, col))
 
     def _cell_menu(self, pos) -> None:
         if self.dataset is None:
@@ -825,7 +882,10 @@ class DataTab(QWidget):
             m.addAction("Delete Row(s)", lambda: self.delete_rows(self._selected_rows(row)))
             m.addAction("Delete Column(s)", lambda: self.delete_columns(self._selected_cols(col)))
         m.addSeparator()
-        self._add_function_actions(m, col if index.isValid() else self.dataset.df.shape[1] - 1)
+        if index.isValid():
+            self._add_function_actions(m, row, col)
+        else:
+            self._add_function_actions(m, None, None)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def _column_menu(self, pos) -> None:
@@ -839,7 +899,7 @@ class DataTab(QWidget):
         m.addAction("Insert Column Right…", lambda: self.insert_column(col + 1))
         m.addAction("Delete Column(s)", lambda: self.delete_columns(self._selected_cols(col)))
         m.addSeparator()
-        self._add_function_actions(m, col)
+        m.addAction("Add Function of This Column…", lambda: (self.table.selectColumn(col), self.add_function()))
         m.exec(header.mapToGlobal(pos))
 
     def _row_menu(self, pos) -> None:

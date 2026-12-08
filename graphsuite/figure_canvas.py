@@ -349,7 +349,9 @@ class GraphItem(BoxItem):
         p.fillRect(r, QColor("#f4f4f4"))
         p.setPen(QPen(QColor("#999999"), 0, Qt.PenStyle.DashLine))
         p.drawRect(r)
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.missing or "Graph")
+        p.drawText(r.adjusted(6, 6, -6, -6),
+                   int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap),
+                   self.missing or "Graph")
 
     def to_dict(self) -> dict:
         return {**self.base_dict(), "graph": self.uid}
