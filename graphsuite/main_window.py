@@ -60,6 +60,7 @@ from PyQt6.QtWidgets import (
 from . import i18n, plotter, theme
 from .chart_spec import (
     AGGREGATIONS,
+    CONNECTORS,
     DATA_LABEL_POSITIONS,
     ERROR_BAR_KINDS,
     ChartSpec,
@@ -90,6 +91,7 @@ from .project import (
     load_project,
     save_project,
 )
+from .selection import SelectionController
 from .table_finder import TableRegion
 from .tools import AnnotationController, ToolPalette
 
@@ -181,6 +183,7 @@ class MainWindow(QMainWindow):
         self._build_top_bar()
         self._build_status_bar()
         self.annotator = AnnotationController(self, self.tool_palette, self.selection_label.setText)
+        self.selection = SelectionController(self)
         self.tool_palette.toolChanged.connect(self._tool_changed)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -393,7 +396,7 @@ class MainWindow(QMainWindow):
         bar.addAction(self.act_undo)
         bar.addAction(self.act_redo)
         esc = QAction("Stop Tool", self, shortcut=QKeySequence("Esc"))
-        esc.triggered.connect(lambda: self.tool_palette.set_active(None))
+        esc.triggered.connect(lambda: (self.tool_palette.set_active(None), self._deselect()))
         self.addAction(esc)
         self._update_undo_actions()
 
@@ -852,6 +855,8 @@ class MainWindow(QMainWindow):
 
     def _set_element(self, attr: str, value) -> None:
         setattr(self.spec.elements, attr, value)
+        if attr == "legend":  # a chosen position replaces a dragged one
+            self.spec.elements.legend_xy = None
         if attr == "error_bars":  # choosing error bars again brings back deleted ones
             for st in self.spec.series.values():
                 st.error_bars_visible = True
@@ -902,6 +907,13 @@ class MainWindow(QMainWindow):
     def _tool_changed(self, tool) -> None:
         # Click-to-format is paused while any tool is in use.
         self.act_click_format.setEnabled(tool is None)
+        if tool:
+            self._deselect()
+
+    def _deselect(self) -> None:
+        self._selected_target = None
+        self.selection.clear()
+        self.selection_label.setText("")
 
     def _canvas_clicked(self, event) -> None:
         if getattr(event, "button", 1) == 3 and not self.nav_toolbar.mode:  # right-click: context menu
@@ -921,8 +933,14 @@ class MainWindow(QMainWindow):
             return
         if not self.act_click_format.isChecked():
             return
+        self.canvas.setFocus()  # so Delete reaches the chart
+        if not event.dblclick and self.selection.press_on_handle(event):
+            return  # resizing the selected element
         target = plotter.hit_test(self.figure, event.x, event.y)
         self._selected_target = target
+        self.selection.set_target(target)
+        if not event.dblclick:
+            self.selection.arm_move(event)
         if (event.dblclick and target.startswith("annotation:")
                 and self.spec.annotations[int(target.split(":")[1])].kind == "text"):
             self.annotator.edit_text(int(target.split(":")[1]))
@@ -940,6 +958,7 @@ class MainWindow(QMainWindow):
 
     def _select_target(self, target: str) -> None:
         self._selected_target = target
+        self.selection.set_target(target)
         self.selection_label.setText("Selected: " + self._element_name(target))
         if not self.format_dock.isHidden():
             self.open_format(target)
@@ -988,6 +1007,7 @@ class MainWindow(QMainWindow):
             el.legend = "none"
         elif kind == "series":
             self._selected_target = None
+            self.selection.clear()
             for i in range(self.y_list.count()):
                 item = self.y_list.item(i)
                 if item.text() == name:
@@ -1001,6 +1021,7 @@ class MainWindow(QMainWindow):
         else:
             return False
         self._selected_target = None
+        self.selection.clear()
         self.selection_label.setText(f"Deleted {self._element_name(target) or 'item'}")
         self.render()
         return True
@@ -1016,6 +1037,18 @@ class MainWindow(QMainWindow):
             act.setEnabled(self.can_delete(target))
             if target.startswith("annotation:") and self.spec.annotations[int(target.split(":")[1])].kind == "text":
                 m.addAction("Edit Text", lambda: self.annotator.edit_text(int(target.split(":")[1])))
+            a = self.selection._annotation(target)
+            if a is not None and a.kind == "point":
+                sub = m.addMenu("Connector")
+                group = QActionGroup(sub)
+                for key, label in CONNECTORS.items():
+                    act = sub.addAction(label)
+                    act.setCheckable(True)
+                    act.setChecked(a.connector == key)
+                    group.addAction(act)
+                    act.triggered.connect(lambda _=False, k=key, a=a: (setattr(a, "connector", k), self.render()))
+            if self.selection.has_custom_layout(target):
+                m.addAction("Reset Position and Size", lambda: self.selection.reset_layout(target))
             m.addSeparator()
         m.addAction(self.act_copy_graph)
         m.addAction(self.act_paste_series)
@@ -1304,6 +1337,9 @@ class MainWindow(QMainWindow):
         """Make graph ``index`` the one being edited and draw it."""
         doc = self.graphs[index]
         self.active_graph = index
+        if hasattr(self, "selection"):
+            self._selected_target = None
+            self.selection.target = None
         self.spec = ChartSpec.from_dict(doc.spec)
         self._undo, self._redo = doc.undo, doc.redo
         self._committed = None  # the next render sets the baseline without an undo step
@@ -1596,6 +1632,7 @@ class MainWindow(QMainWindow):
             self.render_label.setText("⚠ " + str(exc).splitlines()[0])
             return
         self.last_data = data
+        self.selection.redraw()  # the selection box follows the redrawn element
         self._generation += 1
         self.nav_toolbar.update()  # old zoom history belongs to the previous drawing
         self.canvas.draw_idle()

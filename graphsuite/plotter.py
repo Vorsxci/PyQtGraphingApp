@@ -216,6 +216,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             fig.tight_layout()
         except (ValueError, RuntimeError):
             pass
+        if spec.style.plot_rect and len(spec.style.plot_rect) == 4:
+            ax.set_position(spec.style.plot_rect)  # the plot area was dragged/resized
     return data
 
 
@@ -552,21 +554,34 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     cat_title = s.xlabel or data.x_label
     val_title = s.ylabel or y_default
     xlabel, ylabel = (val_title, cat_title) if horizontal else (cat_title, val_title)
-    if el.axis_title_x:
-        ax.set_xlabel(xlabel)
-        ax.xaxis.label.set_gid("axis_title_x")
-    if el.axis_title_y:
-        ax.set_ylabel(ylabel)
-        ax.yaxis.label.set_gid("axis_title_y")
+    fig = ax.figure
+    for on, text, xy, size, gid, rot in (
+            (el.axis_title_x, xlabel, s.xlabel_xy, s.xlabel_size, "axis_title_x", 0),
+            (el.axis_title_y, ylabel, s.ylabel_xy, s.ylabel_size, "axis_title_y", 90)):
+        if not on:
+            continue
+        if xy:  # dragged somewhere: free text at that spot
+            ax.text(xy[0], xy[1], text, transform=fig.transFigure, ha="center", va="center",
+                    rotation=rot, fontsize=size or mpl.rcParams["axes.labelsize"], gid=gid,
+                    in_layout=False, clip_on=False)
+        else:
+            label = (ax.set_xlabel if gid == "axis_title_x" else ax.set_ylabel)(text)
+            if size:
+                label.set_fontsize(size)
+            label.set_gid(gid)
 
     # Chart title (a title placed above a top legend would collide, so pad it)
     if el.chart_title and s.title:
         loc = s.title_loc if s.title_loc in ("left", "right", "center") else "center"
         pad = 6 + (s.font_size * 2.2 if el.legend == "top" and len(handles) > 1 else 0)
-        t = ax.set_title(s.title, loc=loc, pad=pad,
-                         fontweight="bold" if s.title_bold else "normal",
-                         fontsize=s.title_size or s.font_size * 1.2)
-        t.set_gid("title")
+        kw = dict(fontweight="bold" if s.title_bold else "normal",
+                  fontsize=s.title_size or s.font_size * 1.2)
+        if s.title_xy:
+            ax.text(s.title_xy[0], s.title_xy[1], s.title, transform=ax.figure.transFigure,
+                    ha="center", va="center", gid="title", in_layout=False, clip_on=False, **kw)
+        else:
+            t = ax.set_title(s.title, loc=loc, pad=pad, **kw)
+            t.set_gid("title")
 
     # Axes
     _apply_axis(ax, ax.xaxis, spec.x_axis, el.axis_x, "x", numeric=data.x_is_numeric or horizontal)
@@ -598,9 +613,16 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             place["bbox_to_anchor"] = (0.5, 0.0)
             place["bbox_transform"] = mtransforms.offset_copy(
                 ax.transAxes, fig=ax.figure, y=-below, units="points")
+        if el.legend_xy:  # dragged: top-left corner at that spot
+            place = dict(loc="upper left", bbox_to_anchor=tuple(el.legend_xy),
+                         bbox_transform=ax.figure.transFigure, borderaxespad=0)
+            if el.legend in ("top", "bottom"):
+                place["ncol"] = min(len(handles), 6)
         leg = ax.legend(handles=handles, title=spec.group or None,
                         fontsize=el.legend_font_size or s.font_size * 0.9, **place)
         leg.set_gid("legend")
+        if el.legend_xy:
+            leg.set_in_layout(False)
 
 
 def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) -> None:
@@ -669,18 +691,7 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
                     solid_joinstyle="round", clip_on=False, gid=gid, zorder=5,
                     in_layout=False)  # a stray pen stroke must not squash the chart
         elif a.kind == "point":
-            color = a.color or series_color(spec, a.series, data)
-            ax.plot([a.x], [a.y], transform=trans, marker="o", markersize=fs * 0.7,
-                    markerfacecolor="none", markeredgecolor=color, markeredgewidth=1.4,
-                    linestyle="none", clip_on=False, gid=gid, zorder=6)
-            text = a.text or format_point_label(a.x, a.y, data)
-            t = ax.annotate(text, (a.x, a.y), xycoords=trans, xytext=(6, 6),
-                            textcoords="offset points", fontsize=a.size or fs * 0.85,
-                            color=color, fontweight="bold" if a.bold else "normal",
-                            annotation_clip=False, zorder=6,
-                            bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=color,
-                                      lw=0.6, alpha=0.85))
-            t.set_gid(gid)
+            _draw_point_label(fig, ax, trans, a, gid, data, spec)
         elif a.kind == "text" and a.text:
             size = a.size or fs
             weight = "bold" if a.bold else "normal"
@@ -707,6 +718,83 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
                         color=a.color or "#000000", fontweight=weight, ha="left", va="top",
                         linespacing=1.25, clip_on=False, bbox=bbox, zorder=6)
             t.set_gid(gid)
+
+
+POINT_LABEL_PAD = 3.0  # points between a point label's box and its text
+
+
+def point_label_box(a, spec: ChartSpec, data: PlotData | None = None
+                    ) -> tuple[str, float, float, float, float, float]:
+    """Text, font size and box (dx, dy = top-left offset from the point; w, h) of a
+    point label, all in points."""
+    fs = spec.style.font_size
+    size = a.size or fs * 0.85
+    weight = "bold" if a.bold else "normal"
+    text = a.text or format_point_label(a.x, a.y, data)
+    pad = POINT_LABEL_PAD
+    if a.box_width:
+        text = wrap_text(text, max(4.0, a.box_width - 2 * pad), size, weight, spec.style.font_family)
+        w = a.box_width
+    else:
+        w = text_size_pt(text, size, weight, spec.style.font_family)[0] + 2 * pad
+    natural_h = (text.count("\n") + 1) * size * 1.25 + 2 * pad
+    h = max(a.box_height or 0.0, natural_h)
+    dx = 6.0 if a.dx is None else a.dx
+    dy = 6.0 + h if a.dy is None else a.dy
+    return text, size, dx, dy, w, h
+
+
+def _draw_point_label(fig: Figure, ax: Axes, trans, a, gid: str, data: PlotData,
+                      spec: ChartSpec) -> None:
+    """A pinned value: ring on the point, a text box (movable, resizable) and,
+    when the box is away from the point, a connector (line, arrow or callout)."""
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+
+    fs = spec.style.font_size
+    color = a.color or series_color(spec, a.series, data)
+    ax.plot([a.x], [a.y], transform=trans, marker="o", markersize=fs * 0.7,
+            markerfacecolor="none", markeredgecolor=color, markeredgewidth=1.4,
+            linestyle="none", clip_on=False, gid=gid, zorder=6)
+    text, size, dx, dy, w, h = point_label_box(a, spec, data)
+    at_point = fig.dpi_scale_trans + mtransforms.ScaledTranslation(a.x, a.y, trans)
+    box = FancyBboxPatch((dx / 72, (dy - h) / 72), w / 72, h / 72,
+                         boxstyle="round,pad=0,rounding_size=0.03", transform=at_point,
+                         fc="white", ec=color, lw=0.7, alpha=0.92, clip_on=False, zorder=6.1,
+                         gid=gid, in_layout=False)
+    ax.add_artist(box)
+    pad = POINT_LABEL_PAD
+    t = ax.text((dx + pad) / 72, (dy - pad) / 72, text, transform=at_point, fontsize=size,
+                color=color, fontweight="bold" if a.bold else "normal", ha="left", va="top",
+                linespacing=1.25, clip_on=False, zorder=6.2, in_layout=False)
+    t.set_gid(gid)
+    # Connector, only when the box has been moved away from the point.
+    gap_x = max(0.0, dx, -(dx + w))
+    gap_y = max(0.0, dy - h, -dy)
+    if a.connector == "none" or (gap_x ** 2 + gap_y ** 2) ** 0.5 < 12:
+        return
+    cx, cy = (dx + w / 2) / 72, (dy - h / 2) / 72
+    style = {"line": "-", "arrow": "-|>,head_length=0.5,head_width=0.25",
+             "triangle": "wedge,tail_width=1.6,shrink_factor=0.5"}.get(a.connector, "-")
+    kw = dict(arrowstyle=style, posA=(cx, cy), posB=(0, 0), transform=at_point, patchA=box,
+              shrinkA=0, shrinkB=fs * 0.4, mutation_scale=size * 1.2, color=color,
+              lw=0.8, clip_on=False, zorder=6.05, gid=gid, in_layout=False)
+    if a.connector == "triangle":
+        kw.update(fc="white", ec=color, shrinkB=0)
+    ax.add_artist(FancyArrowPatch(**kw))
+
+
+def text_size_pt(text: str, size: float, weight: str = "normal",
+                 family: str = "sans-serif") -> tuple[float, float]:
+    """Width and height (points) of ``text`` set at ``size``."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextToPath
+
+    prop = FontProperties(size=size, weight=weight, family=family)
+    measure = TextToPath()
+    lines = text.split("\n")
+    w = max((measure.get_text_width_height_descent(ln, prop, ismath=False)[0] if ln else 0.0)
+            for ln in lines)
+    return w, len(lines) * size * 1.25
 
 
 def wrap_text(text: str, width_pt: float, size: float, weight: str = "normal",
@@ -846,6 +934,10 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
     leg = ax.get_legend()
     if leg is not None and inside(leg):
         return "legend"
+    for text in ax.texts:  # titles that were dragged to a spot of their own
+        gid = text.get_gid() or ""
+        if gid in ("title", "axis_title_x", "axis_title_y") and inside(text):
+            return gid
     for title in (ax.title, ax._left_title, ax._right_title):  # noqa: SLF001
         if title.get_text() and inside(title):
             return "title"

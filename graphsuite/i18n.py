@@ -293,6 +293,8 @@ _ROWS: list[tuple[str, str, str]] = [
     ("Insert Column", "列の挿入", "插入列"),
     ("Delete Rows", "行の削除", "删除行"),
     ("Delete Columns", "列の削除", "删除列"),
+    ("Connector", "引き出し線", "引导线"),
+    ("Reset Position and Size", "位置とサイズのリセット", "重置位置和大小"),
     # settings menu
     ("Display Language", "表示言語", "显示语言"),
     ("Dark Mode", "ダーク モード", "深色模式"),

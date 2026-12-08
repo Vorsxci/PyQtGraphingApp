@@ -1,0 +1,158 @@
+"""Excel-style selection boxes: select, drag, resize, delete (headless)."""
+
+import pytest
+
+pytest.importorskip("PyQt6.QtWidgets")
+
+from matplotlib.backend_bases import MouseButton, MouseEvent  # noqa: E402
+from matplotlib.patches import FancyArrowPatch  # noqa: E402
+from PyQt6.QtCore import QSettings  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from conftest import EXAMPLES  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp(tmp_path_factory):
+    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope,
+                      str(tmp_path_factory.mktemp("settings")))
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def window(qapp):
+    from graphsuite.main_window import MainWindow
+
+    w = MainWindow()
+    w.resize(1200, 800)
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.style.title = "Growth"
+    w.render()
+    w.canvas.draw()
+    yield w
+    w.close()
+
+
+def _event(w, kind, x, y, button=MouseButton.LEFT):
+    MouseEvent(kind, w.canvas, x, y, button)._process()
+
+
+def drag(w, start, end, steps=4):
+    _event(w, "button_press_event", *start)
+    for k in range(1, steps + 1):
+        _event(w, "motion_notify_event", start[0] + (end[0] - start[0]) * k / steps,
+               start[1] + (end[1] - start[1]) * k / steps)
+    _event(w, "button_release_event", *end)
+    w.canvas.draw()
+
+
+def center(box):
+    return (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
+
+
+def overlay(w):
+    from graphsuite.selection import OVERLAY_GID
+    return [a for a in w.figure.get_children() if a.get_gid() == OVERLAY_GID]
+
+
+def test_click_selects_with_handles_and_drag_moves_title(window):
+    w = window
+    box = w.selection.bbox("title")
+    _event(w, "button_press_event", *center(box))
+    _event(w, "button_release_event", *center(box))
+    assert w.selection.target == "title" and w._selected_target == "title"
+    assert len(overlay(w)) == 9  # dashed box + 8 handles
+
+    drag(w, center(box), (center(box)[0] - 150, center(box)[1] - 40))
+    assert w.spec.style.title_xy is not None
+    moved = w.selection.bbox("title")
+    assert moved.x0 < box.x0 - 100 and moved.y0 < box.y0 - 20
+    assert len(overlay(w)) == 9  # still selected after the redraw
+
+    # the overlay never reaches an export
+    from graphsuite import plotter
+    fig = plotter.render(w.registry.get(w.dataset_combo.currentText()), w.spec)
+    assert not [a for a in fig.get_children() if a.get_gid() == "selection_overlay"]
+    w.selection.reset_layout("title")
+    assert w.spec.style.title_xy is None
+
+
+def test_resize_legend_scales_font_and_plot_area_moves(window):
+    w = window
+    box = w.selection.bbox("legend")
+    _event(w, "button_press_event", *center(box))
+    _event(w, "button_release_event", *center(box))
+    size = w.figure.axes[0].get_legend().get_texts()[0].get_fontsize()
+    corner = w.selection._handle_points(box, 2 * w.selection._dpr())["br"]
+    drag(w, corner, (corner[0] + box.width * 0.5, corner[1] - box.height * 0.5))
+    assert w.spec.elements.legend_font_size == pytest.approx(size * 1.5, rel=0.15)
+
+    ax_box = w.figure.axes[0].get_window_extent()
+    w.selection.set_target("plot_area")
+    corner = w.selection._handle_points(ax_box, 2 * w.selection._dpr())["tr"]
+    drag(w, corner, (corner[0] - 100, corner[1] - 50))
+    l, b, width, height = w.spec.style.plot_rect
+    assert w.figure.axes[0].get_window_extent().width == pytest.approx(ax_box.width - 100, abs=3)
+
+
+def test_point_label_is_a_movable_resizable_callout(window):
+    from graphsuite.chart_spec import Annotation
+
+    w = window
+    w.spec.annotations.append(Annotation(kind="point", series="S1", x=60, y=74.8))
+    w.render()
+    w.canvas.draw()
+    gid = "annotation:0"
+    box = w.selection.bbox(gid)
+    assert not [p for p in w.figure.axes[0].patches if isinstance(p, FancyArrowPatch)]
+    drag(w, center(box), (center(box)[0] + 120, center(box)[1] - 80))
+    a = w.spec.annotations[0]
+    assert a.dx > 60 and a.dy < 0
+    arrows = [p for p in w.figure.axes[0].patches if isinstance(p, FancyArrowPatch)]
+    assert arrows and arrows[0].get_gid() == gid  # a connector back to the point
+
+    box = w.selection.bbox(gid)
+    corner = w.selection._handle_points(box, 2 * w.selection._dpr())["r"]
+    drag(w, corner, (corner[0] + 60, corner[1]))
+    assert a.box_width and a.box_width > box.width * 72 / w.figure.dpi + 30
+
+    w.render()
+    names = [act.text() for act in w.graph_context_menu(gid).actions()]
+    assert "Connector" in names and "Reset Position and Size" in names
+    a.connector = "triangle"
+    w.render()
+    a.connector = "arrow"
+    w.render()
+
+
+def test_text_box_and_drawing_move_and_delete_key(window):
+    from graphsuite.chart_spec import Annotation
+
+    w = window
+    w.spec.annotations[:] = [
+        Annotation(kind="text", text="note", x=0.1, y=0.9, coords="figure"),
+        Annotation(kind="stroke", points=[[0.5, 0.5], [0.6, 0.6]], coords="figure")]
+    w.render()
+    w.canvas.draw()
+    box = w.selection.bbox("annotation:0")
+    drag(w, center(box), (center(box)[0] + 50, center(box)[1] - 30))
+    moved = w.selection.bbox("annotation:0")
+    assert moved.x0 == pytest.approx(box.x0 + 50, abs=2) and moved.y1 == pytest.approx(box.y1 - 30, abs=2)
+
+    box = w.selection.bbox("annotation:1")
+    w.selection.set_target("annotation:1")
+    corner = w.selection._handle_points(box, 2 * w.selection._dpr())["tr"]
+    drag(w, corner, (corner[0] + box.width, corner[1] + box.height))
+    pts = w.spec.annotations[1].points
+    assert pts[1][0] - pts[0][0] == pytest.approx(0.2, abs=0.02)
+
+    w._selected_target = "annotation:1"
+    w.act_delete_element.trigger()
+    assert len(w.spec.annotations) == 1 and w.selection.target is None and not overlay(w)
+
+
+def test_series_selection_shows_point_handles(window):
+    w = window
+    w.selection.set_target("series:S1")
+    assert len(overlay(w)) == 6  # one per data point
+    assert not w.selection.movable("series:S1")

@@ -444,6 +444,10 @@ class FormatPane(QWidget):
             self._check(sec, "Bold", lambda: a.bold, lambda v: setattr(a, "bold", v))
             if a.kind == "text":
                 self._check(sec, "Box around text", lambda: a.box, lambda v: setattr(a, "box", v))
+            else:
+                from .chart_spec import CONNECTORS
+                self._combo(sec, "Connector", CONNECTORS, lambda: a.connector,
+                            lambda v: setattr(a, "connector", v))
         else:
             sec = self._section("Pen")
             self._color(sec, "Color", lambda: a.color, lambda c: setattr(a, "color", c or "#000000"),

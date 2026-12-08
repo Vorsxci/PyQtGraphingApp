@@ -69,6 +69,8 @@ The **Settings** menu (next to Chart) has:
 
 ![Right-click on the graph](docs/screenshot-graph-menu.png)
 
+![Selected point label with an arrow connector](docs/screenshot-selection.png)
+
 ![Right-click in the figure](docs/screenshot-figure-menu.png)
 
 **Version numbers** follow `MAJOR.MINOR.PATCH`: PATCH goes up for a release that only fixes bugs, MINOR for one that adds features, MAJOR for changes that break old project files or workflows. While the first number is 0 the app is still settling; 1.0.0 is the first version meant for wider use. The version lives in `graphsuite/__init__.py` and `pyproject.toml` (a test keeps them equal).
@@ -101,6 +103,8 @@ The chart tools follow Excel's layout:
 | Copy a graph | `Ctrl+C` on the Graph sheet (or *Edit › Copy Graph as Picture*) puts the graph on the clipboard as a PNG, ready to paste into PowerPoint, Word or an email |
 
 | Read and mark up the chart | Drawing tools in the row above the chart, next to zoom/pan: **crosshair** (hover to read x/y, click a point or anywhere on a curve to pin its value; click a pinned label to remove it), **text** (click and type straight into a floating text box; drag its border to move it and any of its eight handles to resize it (corners resize both ways); Esc or a click elsewhere finishes; click the text again to edit), **pen** (drag to draw; tick *Highlighter* for a wide translucent marker). *Clear* removes them all; `Esc` puts the tool down. Everything added is saved in the chart and exported |
+| Select, move and resize chart elements | Click an element: it gets a dashed box with handles, as in Excel. Drag the **chart title, axis titles, legend, plot area, point labels, text boxes or drawings** to move them; drag a handle to resize (titles and legend: font size; plot area: its size; point labels and text boxes: the box, text wraps; drawings: scaled). A series shows handles on its points. `Delete` removes the selection; right-click › *Reset Position and Size* puts a moved element back |
+| Point labels (callouts) | Pinned values (crosshair tool) are boxes you can drag away from the point; a **connector** then links them to it: *Line*, *Arrow* or *Triangle (callout)*, or *None* (right-click › Connector, or the Format pane) |
 | Right-click the graph | On any chart element: *Format …*, **Delete** (like Excel: hides a title, axis, axis title or legend, removes a series, its error bars or trendline, or a point label, text box or drawing; `Delete` does the same for the last clicked element), *Copy Graph as Picture*, **Paste Series** (`Ctrl+V` copied cells from Excel or the Data sheet: a header row names the series, a first column named like X is skipped; with no data open the paste becomes a new table), *Change Chart Type*, *Add Chart Element*, *Reset Zoom*, *Duplicate Graph*, *Add to Figure*, *Export* |
 | Toolbars | One shared toolbar (Open CSV, Reload, Undo, Redo) and, next to it, the toolbar of the sheet you are on: Data (New Table, Add Function, insert/delete rows and columns), Graph (chart type, elements, Format pane, Export) or Figure |
 | Undo anything | **Undo** `Ctrl+Z` / **Redo** `Ctrl+Y` (toolbar and *Edit* menu) cover chart type, data choices, Format pane edits, chart elements, annotations and zoom/pan |
