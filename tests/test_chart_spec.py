@@ -46,3 +46,12 @@ def test_every_family_has_a_default_variant():
 def test_summary_mentions_family_and_columns():
     s = ChartSpec(x="month", y=["north", "south"], transforms={"aggregate": "mean"}).summary()
     assert "Line" in s and "north, south" in s and "agg=mean" in s
+
+
+def test_annotations_round_trip():
+    from graphsuite.chart_spec import Annotation
+    spec = ChartSpec(y=["a"])
+    spec.annotations = [Annotation(kind="stroke", points=[[0, 1], [2, 3]], alpha=0.4),
+                        Annotation(kind="text", text="hi", coords="figure")]
+    again = ChartSpec.from_dict(json.loads(json.dumps(spec.to_dict())))
+    assert again.annotations == spec.annotations

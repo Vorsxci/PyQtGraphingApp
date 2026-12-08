@@ -112,3 +112,51 @@ def test_grouped_long_format(window):
     spec = w.current_spec()
     assert spec.group == "condition" and spec.y == ["signal"]
     assert w.render_label.text().startswith("Rendered"), w.render_label.text()
+
+
+def _fire(w, name, xy, button=1):
+    from matplotlib.backend_bases import MouseEvent
+    w.canvas.callbacks.process(name, MouseEvent(name, w.canvas, xy[0], xy[1], button=button))
+    w.canvas.draw()
+
+
+def test_tools_pin_points_add_text_and_draw(window, monkeypatch):
+    import graphsuite.tools as tools
+
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter with Smooth Lines and Markers")
+    w.canvas.draw()
+    px = lambda x, y: w.figure.axes[0].transData.transform((x, y))  # noqa: E731
+
+    w.tool_palette.set_active("crosshair")
+    _fire(w, "motion_notify_event", px(120, 86.5))
+    assert w.selection_label.text().startswith("S2: (120, 86.5)")
+    _fire(w, "button_press_event", px(120, 86.5))
+    assert [(a.kind, a.series, a.x, a.y) for a in w.spec.annotations] == [("point", "S2", 120, 86.5)]
+    label = next(t for t in w.figure.axes[0].texts if t.get_gid() == "annotation:0")
+    bb = label.get_window_extent()
+    _fire(w, "button_press_event", ((bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2))  # click again: unpin
+    assert w.spec.annotations == []
+
+    w.tool_palette.set_active("text")
+    monkeypatch.setattr(tools.QInputDialog, "getMultiLineText", staticmethod(lambda *a, **k: ("Note", True)))
+    _fire(w, "button_press_event", px(200, 60))
+    a = w.spec.annotations[-1]
+    assert (a.kind, a.text, a.coords) == ("text", "Note", "data")
+    assert w.format_pane.current_target() == "annotation:0"
+
+    w.tool_palette.set_active("pen")
+    w.tool_palette.highlighter.setChecked(True)
+    _fire(w, "button_press_event", px(60, 30))
+    _fire(w, "motion_notify_event", px(100, 35))
+    _fire(w, "button_release_event", px(140, 30))
+    stroke = w.spec.annotations[-1]
+    assert stroke.kind == "stroke" and len(stroke.points) >= 2 and stroke.alpha < 1
+
+    w.annotator.undo()
+    assert [a.kind for a in w.spec.annotations] == ["text"]
+    w.annotator.clear()
+    assert w.spec.annotations == []
+    w.tool_palette.set_active(None)
+    assert w.annotator.tool is None

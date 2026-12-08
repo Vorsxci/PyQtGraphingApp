@@ -56,6 +56,7 @@ from .data_loader import (
     summarize,
 )
 from .format_pane import FormatPane
+from .tools import AnnotationController, ToolPalette
 
 NONE = "(none)"
 ROW_INDEX = "(row number)"
@@ -75,6 +76,7 @@ class MainWindow(QMainWindow):
         self.registry = registry or DatasetRegistry()
         self.settings = QSettings("GraphSuite", "GraphSuite")
         self.spec = ChartSpec()
+        self.last_data = None  # PlotData of the last successful render
         self._updating = False  # suppress renders while repopulating widgets
         self._pane_context: tuple | None = None
 
@@ -86,6 +88,7 @@ class MainWindow(QMainWindow):
         self._build_format_pane()
         self._build_top_bar()
         self._build_status_bar()
+        self.annotator = AnnotationController(self, self.tool_palette, self.selection_label.setText)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.inspector_scroll)
@@ -159,6 +162,12 @@ class MainWindow(QMainWindow):
         bar.addSeparator()
         bar.addAction(self.act_export)
 
+        undo = QAction("Undo Annotation", self, shortcut=QKeySequence.StandardKey.Undo)
+        undo.triggered.connect(lambda: self.annotator.undo())
+        esc = QAction("Stop Tool", self, shortcut=QKeySequence("Esc"))
+        esc.triggered.connect(lambda: self.tool_palette.set_active(None))
+        self.addActions([undo, esc])
+
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.act_open)
         self.recent_menu = file_menu.addMenu("Open &Recent")
@@ -209,6 +218,12 @@ class MainWindow(QMainWindow):
         self.sort_check.toggled.connect(self._mapping_changed)
         form.addRow("Aggregate per X", self.agg_combo)
         form.addRow(self.sort_check)
+        col.addWidget(box)
+
+        box = QGroupBox("Tools")
+        box_lay = QVBoxLayout(box)
+        self.tool_palette = ToolPalette()
+        box_lay.addWidget(self.tool_palette)
         col.addWidget(box)
 
         self.live_check = QCheckBox("Live update")
@@ -416,15 +431,15 @@ class MainWindow(QMainWindow):
             group.addAction(a)
             a.triggered.connect(lambda _=False, on=on: self._set_chart_title(on))
         sub.addSeparator()
-        sub.addAction("More Title Options…", lambda: self._open_format("title"))
+        sub.addAction("More Title Options…", lambda: self.open_format("title"))
         sub = m.addMenu("Data Labels")
         choice(sub, [(p.capitalize(), p) for p in DATA_LABEL_POSITIONS], "data_labels")
         sub.addSeparator()
-        sub.addAction("More Data Label Options…", lambda: self._open_format("plot_area"))
+        sub.addAction("More Data Label Options…", lambda: self.open_format("plot_area"))
         sub = m.addMenu("Error Bars")
         choice(sub, [(label, key) for key, label in ERROR_BAR_KINDS.items()], "error_bars")
         sub.addSeparator()
-        sub.addAction("More Error Bar Options…", lambda: self._open_format(self._first_series("errorbars")))
+        sub.addAction("More Error Bar Options…", lambda: self.open_format(self._first_series("errorbars")))
         sub = m.addMenu("Gridlines")
         toggle(sub, "Primary Major Horizontal", "gridlines_major_y")
         toggle(sub, "Primary Major Vertical", "gridlines_major_x")
@@ -445,7 +460,7 @@ class MainWindow(QMainWindow):
             group.addAction(a)
             a.triggered.connect(lambda _=False, k=key: self._set_trendline(k))
         sub.addSeparator()
-        sub.addAction("More Trendline Options…", lambda: self._open_format(self._first_series("trendline")))
+        sub.addAction("More Trendline Options…", lambda: self.open_format(self._first_series("trendline")))
 
     def _set_element(self, attr: str, value) -> None:
         setattr(self.spec.elements, attr, value)
@@ -459,7 +474,7 @@ class MainWindow(QMainWindow):
             self.spec.style.title = "Chart Title"
         self.render()
         if on:
-            self._open_format("title")
+            self.open_format("title")
 
     def _set_trendline(self, kind: str) -> None:
         """Apply a trendline to every series (Excel asks which; we do all)."""
@@ -482,28 +497,33 @@ class MainWindow(QMainWindow):
                 missing.append(y)
         if missing:
             self.render_label.setText("Pick error columns for: " + ", ".join(missing))
-            self._open_format(f"errorbars:{missing[0]}")
+            self.open_format(f"errorbars:{missing[0]}")
 
     def _first_series(self, prefix: str) -> str:
         names = self.format_pane.series_names
         return f"{prefix}:{names[0]}" if names else "chart_area"
 
-    def _open_format(self, target: str) -> None:
+    def open_format(self, target: str) -> None:
+        """Show the Format pane for ``target`` (a chart element gid)."""
         self.format_dock.show()
         self.format_pane.select(target)
 
     def _canvas_clicked(self, event) -> None:
         if self.nav_toolbar.mode or not self.figure.axes:  # zoom/pan active
             return
+        if self.annotator.handles_press(event):  # a tool is active
+            return
         target = plotter.hit_test(self.figure, event.x, event.y)
-        if target.startswith(("series:", "errorbars:", "trendline:")):
+        if target.startswith("annotation:"):
+            self.selection_label.setText("Selected: annotation")
+        elif target.startswith(("series:", "errorbars:", "trendline:")):
             kind, name = target.split(":", 1)
             nice = {"series": "Series", "errorbars": "Error Bars", "trendline": "Trendline"}[kind]
             self.selection_label.setText(f'Selected: {nice} "{name}"')
         else:
             self.selection_label.setText("Selected: " + ELEMENT_NAMES.get(target, target))
         if event.dblclick or self.format_dock.isVisible():
-            self._open_format(target)
+            self.open_format(target)
 
     # ------------------------------------------------------------------
     # Rendering
@@ -526,14 +546,18 @@ class MainWindow(QMainWindow):
         df = self.registry.get(key)
         self.spec_label.setText(spec.summary())
         self._update_chart_label()
+        self.annotator.reset_overlays()
         try:
             data = plotter.draw(self.figure, df, spec)
         except Exception as exc:  # noqa: BLE001 - surface any plotting problem
+            self.last_data = None
             self._show_message(str(exc))
             self.render_label.setText("⚠ " + str(exc).splitlines()[0])
             return
+        self.last_data = data
         self.canvas.draw_idle()
-        context = (id(spec), tuple(data.values.columns), tuple(map(str, df.columns)))
+        context = (id(spec), tuple(data.values.columns), tuple(map(str, df.columns)),
+                   tuple(a.kind for a in spec.annotations))
         if context != self._pane_context:  # only rebuild the pane when its choices change
             self._pane_context = context
             self.format_pane.set_context(spec, list(data.values.columns), list(map(str, df.columns)))

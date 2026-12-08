@@ -7,7 +7,8 @@ element is under a mouse position (used for click-to-format).
 
 Every artist that the user can format carries a ``gid`` naming its element:
 ``chart_area``, ``plot_area``, ``title``, ``axis_title_x``, ``axis_title_y``,
-``legend``, ``series:<name>``, ``errorbars:<name>``, ``trendline:<name>``.
+``legend``, ``series:<name>``, ``errorbars:<name>``, ``trendline:<name>``,
+``annotation:<index>`` (user text, pinned points and pen strokes).
 """
 
 from __future__ import annotations
@@ -144,6 +145,7 @@ def render_png(df: pd.DataFrame, spec: ChartSpec, width_px: int, height_px: int,
         if st.marker_size:
             st.marker_size = max(1.5, st.marker_size * scale)
     small.elements.data_labels = "none"  # unreadable at thumbnail size
+    small.annotations = []
     for st in small.series.values():
         st.trend_show_equation = st.trend_show_r2 = False
     fig = Figure(figsize=(width_px / dpi, height_px / dpi), dpi=dpi)
@@ -177,6 +179,7 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         else:  # validate() already rejects this; keep a clear message anyway
             raise ValueError(f"{spec.chart_family} charts are not implemented yet.")
         _decorate(ax, data, spec, handles)
+        draw_annotations(fig, ax, data, spec)
         try:
             fig.tight_layout()
         except (ValueError, RuntimeError):
@@ -588,6 +591,121 @@ def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) 
 
 
 # ---------------------------------------------------------------------------
+# Annotations (tools: point readout, text, pen)
+# ---------------------------------------------------------------------------
+
+
+def format_point_label(x: float, y: float, data: PlotData | None = None) -> str:
+    """Text shown for a pinned point: ``(x, y)``, using category names when X is text."""
+    if data is not None and not data.x_is_numeric:
+        idx = int(round(x))
+        if 0 <= idx < len(data.values.index) and abs(x - idx) < 1e-6:
+            return f"({_fmt_tick(data.values.index[idx])}, {y:.4g})"
+    return f"({x:.4g}, {y:.4g})"
+
+
+def series_color(spec: ChartSpec, name: str | None, data: PlotData) -> str:
+    cols = list(data.values.columns)
+    i = cols.index(name) if name in cols else 0
+    return _Look(spec, name, i).color if name in cols else "#000000"
+
+
+def draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) -> None:
+    """Draw user annotations without letting them change the axis ranges."""
+    if not spec.annotations:
+        return
+    xlim, ylim = ax.get_xlim(), ax.get_ylim()
+    _draw_annotations(fig, ax, data, spec)
+    ax.set_xlim(xlim)
+    ax.set_ylim(ylim)
+
+
+def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) -> None:
+    fs = spec.style.font_size
+    for i, a in enumerate(spec.annotations):
+        gid = f"annotation:{i}"
+        trans = ax.transData if a.coords == "data" else fig.transFigure
+        if a.kind == "stroke" and len(a.points) >= 1:
+            pts = np.asarray(a.points, dtype=float)
+            ax.plot(pts[:, 0], pts[:, 1], transform=trans, color=a.color or "#000000",
+                    linewidth=a.width, alpha=a.alpha, solid_capstyle="round",
+                    solid_joinstyle="round", clip_on=False, gid=gid, zorder=5,
+                    in_layout=False)  # a stray pen stroke must not squash the chart
+        elif a.kind == "point":
+            color = a.color or series_color(spec, a.series, data)
+            ax.plot([a.x], [a.y], transform=trans, marker="o", markersize=fs * 0.7,
+                    markerfacecolor="none", markeredgecolor=color, markeredgewidth=1.4,
+                    linestyle="none", clip_on=False, gid=gid, zorder=6)
+            text = a.text or format_point_label(a.x, a.y, data)
+            t = ax.annotate(text, (a.x, a.y), xycoords=trans, xytext=(6, 6),
+                            textcoords="offset points", fontsize=a.size or fs * 0.85,
+                            color=color, fontweight="bold" if a.bold else "normal",
+                            annotation_clip=False, zorder=6,
+                            bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=color,
+                                      lw=0.6, alpha=0.85))
+            t.set_gid(gid)
+        elif a.kind == "text" and a.text:
+            bbox = dict(boxstyle="round,pad=0.3", fc="white", ec=a.color or "#333333",
+                        lw=0.8) if a.box else None
+            t = ax.text(a.x, a.y, a.text, transform=trans, fontsize=a.size or fs,
+                        color=a.color or "#000000", fontweight="bold" if a.bold else "normal",
+                        ha="left", va="baseline", clip_on=False, bbox=bbox, zorder=6)
+            t.set_gid(gid)
+
+
+def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: ChartSpec,
+                  max_px: float = 25.0, snap_px: float = 10.0
+                  ) -> tuple[str, float, float] | None:
+    """Find the plotted value nearest to a display position, for the crosshair tool.
+
+    Snaps to a real data point when one is within ``snap_px``; otherwise reads
+    the value off the drawn curve (straight or smoothed) within ``max_px``.
+    Returns ``(series, x, y)`` in data coordinates, or ``None``.
+    """
+    if not fig.axes:
+        return None
+    ax = fig.axes[0]
+    to_px = ax.transData.transform
+    x_pos = _x_positions(data)
+    best: tuple[float, str, float, float] | None = None
+    for _, name in _visible_series(data, spec):
+        y = data.values[name].to_numpy(dtype=float)
+        ok = np.isfinite(y)
+        if not ok.any():
+            continue
+        px = to_px(np.column_stack([x_pos[ok], y[ok]]))
+        d = np.hypot(px[:, 0] - x_px, px[:, 1] - y_px)
+        j = int(np.argmin(d))
+        if d[j] <= snap_px and (best is None or d[j] < best[0]):
+            best = (float(d[j]), name, float(x_pos[ok][j]), float(y[ok][j]))
+    if best is not None:
+        return best[1], best[2], best[3]
+    # Off the markers: read the value from the drawn line itself.
+    for line in ax.lines:
+        gid = line.get_gid() or ""
+        if not gid.startswith("series:") or line.get_linestyle() in ("None", "none", ""):
+            continue
+        xd = np.asarray(line.get_xdata(), dtype=float)
+        yd = np.asarray(line.get_ydata(), dtype=float)
+        ok = np.isfinite(xd) & np.isfinite(yd)
+        if ok.sum() < 2:
+            continue
+        pts = to_px(np.column_stack([xd[ok], yd[ok]]))
+        # Project the mouse onto each segment of the polyline.
+        a, b = pts[:-1], pts[1:]
+        ab = b - a
+        denom = np.maximum((ab ** 2).sum(axis=1), 1e-12)
+        t = np.clip(((x_px - a[:, 0]) * ab[:, 0] + (y_px - a[:, 1]) * ab[:, 1]) / denom, 0, 1)
+        proj = a + ab * t[:, None]
+        d = np.hypot(proj[:, 0] - x_px, proj[:, 1] - y_px)
+        k = int(np.argmin(d))
+        if d[k] <= max_px and (best is None or d[k] < best[0]):
+            dx, dy = ax.transData.inverted().transform(proj[k])
+            best = (float(d[k]), gid.split(":", 1)[1], float(dx), float(dy))
+    return (best[1], best[2], best[3]) if best else None
+
+
+# ---------------------------------------------------------------------------
 # Click-to-select
 # ---------------------------------------------------------------------------
 
@@ -621,6 +739,22 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
             return False
         return (bb.x0 - pad <= x_px <= bb.x1 + pad) and (bb.y0 - pad <= y_px <= bb.y1 + pad)
 
+    # User annotations sit on top of everything else.
+    probe = _Probe(fig, ax, x_px, y_px)
+    for text in reversed(ax.texts):
+        gid = text.get_gid() or ""
+        if gid.startswith("annotation:") and inside(text):
+            return gid
+    for artist in reversed(ax.lines):
+        gid = artist.get_gid() or ""
+        if gid.startswith("annotation:"):
+            artist.set_pickradius(6)
+            try:
+                if artist.contains(probe)[0]:
+                    return gid
+            except Exception:  # noqa: BLE001
+                pass
+
     leg = ax.get_legend()
     if leg is not None and inside(leg):
         return "legend"
@@ -632,7 +766,6 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
     if ax.yaxis.label.get_text() and ax.yaxis.get_visible() and inside(ax.yaxis.label):
         return "axis_title_y"
 
-    probe = _Probe(fig, ax, x_px, y_px)
     for artist in reversed(ax.lines):  # topmost first
         gid = artist.get_gid() or ""
         if gid.startswith(("series:", "trendline:", "errorbars:")):
