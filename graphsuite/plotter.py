@@ -222,7 +222,63 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         else:
             make_room_for_moved_titles(fig, ax)
             keep_labels_inside(fig, ax)
+        if spec.style.inverted:
+            invert_colors(fig)
     return data
+
+
+def _flip_grey(rgba):
+    """White <-> black (and every grey to its opposite); colours stay as they are."""
+    r, g, b, a = rgba
+    if a == 0 or max(r, g, b) - min(r, g, b) > 0.06:
+        return rgba
+    return (1 - r, 1 - g, 1 - b, a)
+
+
+def invert_colors(fig: Figure) -> None:
+    """High-contrast version of the drawn chart: black background, white text,
+    axes and gridlines, for presentations that ask for dark graphs. Only
+    black, white and greys are flipped, so series colours are kept (a black
+    series turns white). "No Fill" stays transparent."""
+    from matplotlib.collections import Collection
+    from matplotlib.colors import to_rgba
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from matplotlib.text import Text
+
+    def flip(c):
+        if isinstance(c, str) and c.lower() == "none":
+            return c
+        return _flip_grey(to_rgba(c))
+
+    for artist in fig.findobj():
+        if isinstance(artist, Text):
+            artist.set_color(flip(artist.get_color()))
+            box = artist.get_bbox_patch()
+            if box is not None:
+                box.set_facecolor(flip(box.get_facecolor()))
+                box.set_edgecolor(flip(box.get_edgecolor()))
+        elif isinstance(artist, Line2D):
+            artist.set_color(flip(artist.get_color()))
+            artist.set_markerfacecolor(flip(artist.get_markerfacecolor()))
+            artist.set_markeredgecolor(flip(artist.get_markeredgecolor()))
+        elif isinstance(artist, Patch):
+            artist.set_facecolor(flip(artist.get_facecolor()))
+            artist.set_edgecolor(flip(artist.get_edgecolor()))
+        elif isinstance(artist, Collection):
+            if len(artist.get_facecolor()):
+                artist.set_facecolor([_flip_grey(tuple(c)) for c in artist.get_facecolor()])
+            if len(artist.get_edgecolor()):
+                artist.set_edgecolor([_flip_grey(tuple(c)) for c in artist.get_edgecolor()])
+    # Ticks are made again whenever the view changes: set their colours on the axis too.
+    for ax in fig.axes:
+        for axis, which in ((ax.xaxis, "x"), (ax.yaxis, "y")):
+            ticks = axis.get_major_ticks()
+            if not ticks:
+                continue
+            t = ticks[0]
+            ax.tick_params(axis=which, which="both", color=t.tick1line.get_color(),
+                           labelcolor=t.label1.get_color(), grid_color=t.gridline.get_color())
 
 
 def label_artists(fig: Figure) -> list:

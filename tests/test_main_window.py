@@ -673,3 +673,13 @@ def test_font_toolbar_shows_only_for_text_and_edits_only_that_text(window):
     finally:
         w._dirty = False
         w.hide()
+
+
+def test_invert_colors_toggle_in_chart_menu(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    assert not w.act_invert.isChecked()
+    w.act_invert.trigger()
+    assert w.spec.style.inverted and w.act_invert.isChecked()
+    w.undo()
+    assert not w.spec.style.inverted and not w.act_invert.isChecked()
