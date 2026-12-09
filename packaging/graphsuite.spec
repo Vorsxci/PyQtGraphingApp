@@ -28,11 +28,14 @@ a = Analysis(
         "PIL.JpegImagePlugin",
         "PIL.PngImagePlugin",
         "graphsuite.sif_reader",  # imported only when a .sif file is opened
+        "mpl_toolkits.mplot3d",  # 3D charts: matplotlib loads it only on demand
+        # SciPy fitting, peaks and splines are imported inside functions
+        "scipy.optimize", "scipy.signal", "scipy.interpolate", "scipy.stats", "scipy.special",
     ],
     excludes=[
         # Not used; keeps the build smaller and avoids Qt binding clashes.
         "tkinter", "PyQt5", "PySide2", "PySide6", "IPython", "jupyter",
-        "notebook", "pytest", "scipy", "sphinx",
+        "notebook", "pytest", "sphinx",
     ],
     noarchive=False,
 )

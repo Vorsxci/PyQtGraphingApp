@@ -186,18 +186,44 @@ Sample files in `examples/`:
 
 ## Chart types available now
 
-- **Line**: Line, Line with Markers, Step, Stacked Area
-- **X Y (Scatter)**: Scatter, with Smooth Lines and Markers, with Smooth Lines, with Straight Lines and Markers, with Straight Lines
+- **Line**: Line, Line with Markers, Step, Area (fill under each curve), Stacked Area, Range Area (fill between two series)
+- **X Y (Scatter)**: Scatter, with Smooth Lines and Markers, with Smooth Lines, with Straight Lines and Markers, with Straight Lines, **Stem** (drop lines, e.g. mass spectra; with or without markers), **Offset Lines (Waterfall)** (spectra stacked with a vertical offset and optional horizontal shift, set in Format Chart Area; the crosshair still reads true values), **Bubble** (size from the *Bubble size* column in the Data panel, or the last selected series), **Two Y Axes**, **Log-Log**, **Semi-Log (Log Y)** and **Semi-Log (Log X)**
 - **Bar/Column**: Clustered, Stacked and 100% Stacked, each as Column (vertical) or Bar (horizontal)
+- **X Y › Stacked Panels (Shared X)**: one panel per series, stacked with no gap and one shared X axis (XRD patterns, chromatograms)
+- **Heatmap**: Heatmap, Contour Map
+- **Polar**: Polar Line and Polar Scatter (X = angle in degrees), Radar and Filled Radar (X values are the spokes, each series an outline)
+- **Ternary**: Ternary Scatter / Line; the first three series are components A (top), B (bottom left), C (bottom right), any total; *Group by* colours the points
+- **Energy Diagram**: Energy Levels with straight or curved dashed connectors; X = states (R, TS1, INT…), each series one pathway, values labelled
+- **3D**: 3D Surface (with colour scale) and 3D Wireframe (each series one row of the grid like Heatmap, numeric series names such as 10, 20, 30 min become the Y axis; or X, one series and a *Z values* column as long data), 3D Scatter and 3D Line (X, Y and the *Z values* column, or the last series as Z). Drag the chart to turn it; the view is saved with the graph (undoable) and used for copies and exports
+- **Method Comparison**: Parity Plot (y = x line, R² and RMSE per series, square axes) and Bland-Altman (mean vs difference, bias and ±1.96 SD limits); X = reference method
+- **Statistical**: Histogram, Histogram with Density Curve (KDE), Box and Whisker (Tukey 1.5 IQR, outliers, mean marker, optional data points), Violin (with a slim box inside), Raincloud (half violin, box and jittered points). Each selected series is one group; with *Group by*, the first series is split per group. Bins, points and mean marker are in Format Chart Area
+
+**Secondary (right) Y axis**: in any Line or X Y chart, *Format Data Series › Plot series on › Secondary axis* (as in Excel), e.g. TGA weight % on the left and DTG on the right. The right axis and its title have their own Format pane entries. *Two Y Axes* puts the last series there by default.
 
 Chart elements: axes, axis titles, chart title, data labels, error bars
-(standard error, percentage, standard deviation, fixed value, custom columns;
-both/plus/minus, with or without caps), major/minor gridlines, legend
+(standard error, percentage, standard deviation, 95% confidence interval
+(t-based, uses each point's replicates), fixed value, custom columns with an
+optional separate minus column for asymmetric errors, and X error bars from a
+column; both/plus/minus, with or without caps), major/minor gridlines, legend
 (right/top/left/bottom/inside), trendlines (linear, exponential, logarithmic,
 polynomial, power, moving average; optional equation and R²).
 
-Planned next: Pie, Histogram, Surface, secondary Y axis, multi-CSV merge,
-rolling statistics and outlier detection (z-score / IQR).
+**Curve fitting** (SciPy, *Format Data Series › Trendline*): besides Excel's kinds,
+Gaussian, Lorentzian, Sigmoid (4-parameter logistic), exponential decay with offset,
+exponential rise to maximum, Michaelis-Menten, and a **custom equation** such as
+`y = a*exp(-b*x) + c` (any parameter names; `exp ln log10 sqrt sin cos tan abs`).
+Fitted parameters and R² go in the equation box, and
+*Show 95% confidence band* shades the band around any trendline.
+
+**Peak Fit (Deconvolution)** (*X Y* family): splits overlapping peaks into Gaussian,
+Lorentzian or Voigt components on a straight baseline. Leave *Number of peaks* on
+*Find them* to let the app choose the count, or set it. Each component is shaded,
+the envelope drawn on top, and a table lists centre, height, FWHM and area.
+
+**Smoothing methods** (*Format Data Series › Line*): Automatic (like Excel), cubic,
+Akima, monotone PCHIP (no overshoot) and a smoothing B-spline with an amount.
+
+Planned next: multi-CSV merge, rolling statistics and outlier detection (z-score / IQR).
 
 ## Architecture
 

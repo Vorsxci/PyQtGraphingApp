@@ -35,6 +35,7 @@ class PlotData:
     x_label: str
     x_is_numeric: bool
     dropped_rows: int = 0
+    x_errors: pd.DataFrame | None = None  # horizontal error lengths per series, or None
 
     @property
     def errors(self) -> pd.DataFrame | None:
@@ -81,13 +82,23 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
 
     # Custom error columns travel with their series through aggregation.
     err_cols: dict[str, str] = {}
+    err_minus_cols: dict[str, str] = {}
+    x_err_cols: dict[str, str] = {}
     if not spec.group:
         for y in spec.y:
-            col = spec.series.get(y).error_column if y in spec.series else None
-            if error_settings(y)[0] == "custom" and col and col in work.columns:
-                err_cols[y] = col
+            st = spec.series.get(y)
+            if st is None:
+                continue
+            if error_settings(y)[0] == "custom":
+                if st.error_column and st.error_column in work.columns:
+                    err_cols[y] = st.error_column
+                if st.error_minus_column and st.error_minus_column in work.columns:
+                    err_minus_cols[y] = st.error_minus_column
+            if st.x_error_column and st.x_error_column in work.columns:
+                x_err_cols[y] = st.x_error_column
+    extra = [*err_cols.values(), *err_minus_cols.values(), *x_err_cols.values()]
 
-    needed = [x_col, *spec.y, *err_cols.values()] + ([spec.group] if spec.group else [])
+    needed = [x_col, *spec.y, *extra] + ([spec.group] if spec.group else [])
     work = work[list(dict.fromkeys(needed))]
     before = len(work)
     if dropna:
@@ -95,7 +106,7 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     dropped = before - len(work)
 
     keys = [x_col] + ([spec.group] if spec.group else [])
-    value_cols = list(dict.fromkeys([*spec.y, *err_cols.values()]))
+    value_cols = list(dict.fromkeys([*spec.y, *extra]))
     if how != "none":
         values_long = aggregate(work, keys, value_cols, how)
     else:
@@ -117,7 +128,14 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     for c in values.columns:
         kind, amount, direction = error_settings(str(c))
         v = values[c].astype(float)
-        if kind in ("std_dev", "std_error") and how != "none":
+        if kind == "ci95" and how != "none":
+            # Per point: t(n-1, 97.5%) x standard error of the replicates
+            n = replicate_spread("count")[c]
+            e = replicate_spread("sem")[c] * n.map(t_quantile)
+        elif kind == "ci95":
+            n = int(v.count())
+            e = pd.Series(t_quantile(n) * v.std(ddof=1) / np.sqrt(max(n, 1)), index=values.index)
+        elif kind in ("std_dev", "std_error") and how != "none":
             # Per-point spread of the aggregated replicates (the useful case).
             e = replicate_spread("std" if kind == "std_dev" else "sem")[c]
             if kind == "std_dev":
@@ -138,19 +156,44 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             continue
         e = e.reindex(values.index).abs()
         any_errors = True
+        below = e
+        if kind == "custom" and c in err_minus_cols:  # asymmetric: its own column below
+            below = pd.Series(values_long.set_index(x_col)[err_minus_cols[c]].to_numpy(dtype=float),
+                              index=values.index).abs()
         plus[c] = e if direction != "minus" else e * 0
-        minus[c] = e if direction != "plus" else e * 0
+        minus[c] = below if direction != "plus" else below * 0
+
+    x_errors = None
+    if x_err_cols:
+        x_errors = pd.DataFrame(np.nan, index=values.index, columns=values.columns, dtype=float)
+        for c, col in x_err_cols.items():
+            if c in x_errors:
+                x_errors[c] = np.abs(values_long.set_index(x_col)[col].to_numpy(dtype=float))
 
     if spec.transforms.get("sort_x", False):
         order = np.argsort(values.index.to_numpy(), kind="stable")
         values = values.iloc[order]
         plus, minus = plus.iloc[order], minus.iloc[order]
+        if x_errors is not None:
+            x_errors = x_errors.iloc[order]
     if not any_errors:
         plus = minus = None
 
     x_is_numeric = pd.api.types.is_numeric_dtype(values.index)
     return PlotData(values=values, errors_plus=plus, errors_minus=minus, x_label=x_col,
-                    x_is_numeric=x_is_numeric, dropped_rows=dropped)
+                    x_is_numeric=x_is_numeric, dropped_rows=dropped, x_errors=x_errors)
+
+
+def t_quantile(n: float, level: float = 0.95) -> float:
+    """Two-sided Student t multiplier for ``n`` values (n - 1 degrees of freedom)."""
+    from scipy import stats
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return float("nan")
+    if n < 2:
+        return float("nan")
+    return float(stats.t.ppf(0.5 + level / 2, n - 1))
 
 
 def _to_wide(long: pd.DataFrame, x_col: str, spec: ChartSpec) -> pd.DataFrame:
@@ -181,20 +224,39 @@ def percent_of_total(values: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def smooth_curve(x: np.ndarray, y: np.ndarray, points_per_segment: int = 24
-                 ) -> tuple[np.ndarray, np.ndarray]:
+#: Smoothing methods for smoothed lines (Format Data Series › Line).
+SMOOTH_METHODS: dict[str, str] = {
+    "auto": "Automatic (like Excel)",
+    "cubic": "Cubic spline",
+    "akima": "Akima spline",
+    "pchip": "Monotone (PCHIP, no overshoot)",
+    "bspline": "Smoothing spline (B-spline)",
+}
+
+
+def smooth_curve(x: np.ndarray, y: np.ndarray, points_per_segment: int = 24,
+                 method: str = "auto", amount: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
     """Return a smooth curve through every point, like Excel's "Smoothed line".
 
     Passes through each data point. When X only goes one way the curve is a
     function of X (it can't loop back); when X goes back and forth it follows
     the points in data order (centripetal Catmull-Rom, no loops either).
     NaN points split the curve into separate pieces.
+
+    ``method`` picks a SciPy spline instead (X must only go one way):
+    ``cubic``, ``akima``, ``pchip`` (never overshoots) or ``bspline``, a
+    smoothing spline that passes *near* the points (``amount`` scales how
+    much it smooths: 0 = through every point).
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     ok = np.isfinite(x) & np.isfinite(y)
     if ok.sum() < 3:
         return x, y
+    if method not in ("auto", "", None) and ok.sum() >= 4:
+        curve = _scipy_spline(x[ok], y[ok], method, amount, points_per_segment)
+        if curve is not None:
+            return curve
     if not ok.all():  # smooth each finite run, joined by NaN breaks
         xs, ys = [], []
         run_start = None
@@ -212,6 +274,34 @@ def smooth_curve(x: np.ndarray, y: np.ndarray, points_per_segment: int = 24
     if (dx > 0).all() or (dx < 0).all():
         return _smooth_in_x(x, y, points_per_segment)
     return _centripetal_catmull_rom(x, y, points_per_segment)
+
+
+def _scipy_spline(x: np.ndarray, y: np.ndarray, method: str, amount: float, per: int):
+    from scipy import interpolate
+
+    order = np.argsort(x, kind="stable")
+    x, y = x[order], y[order]
+    keep = np.r_[True, np.diff(x) > 0]  # splines need strictly increasing X
+    x, y = x[keep], y[keep]
+    if len(x) < 4:
+        return None
+    xs = np.linspace(x[0], x[-1], (len(x) - 1) * per + 1)
+    try:
+        if method == "cubic":
+            f = interpolate.CubicSpline(x, y, bc_type="natural")
+        elif method == "akima":
+            f = interpolate.Akima1DInterpolator(x, y)
+        elif method == "pchip":
+            f = interpolate.PchipInterpolator(x, y)
+        elif method == "bspline":
+            resid = np.diff(y, 2)
+            noise = float(np.std(resid) / np.sqrt(6)) if len(resid) else 0.0
+            f = interpolate.UnivariateSpline(x, y, s=max(amount, 0.0) * len(x) * noise ** 2)
+        else:
+            return None
+    except ValueError:
+        return None
+    return xs, f(xs)
 
 
 def _smooth_in_x(x: np.ndarray, y: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -279,10 +369,13 @@ class Trendline:
     y: np.ndarray
     equation: str
     r2: float | None
+    lower: np.ndarray | None = None  # 95% confidence band of the fitted curve
+    upper: np.ndarray | None = None
 
 
 def fit_trendline(x: np.ndarray, y: np.ndarray, kind: str, order: int = 2,
-                  period: int = 2, n_points: int = 200) -> Trendline | None:
+                  period: int = 2, n_points: int = 200, confidence: bool = False,
+                  expr: str | None = None) -> Trendline | None:
     """Fit an Excel-style trendline. Returns ``None`` if it cannot be fitted.
 
     ``kind`` is one of ``linear``, ``exponential``, ``logarithmic``,
@@ -306,7 +399,22 @@ def fit_trendline(x: np.ndarray, y: np.ndarray, kind: str, order: int = 2,
         ma = np.convolve(ys, np.ones(period) / period, mode="valid")
         return Trendline(xs[period - 1:], ma, f"{period}-pt moving average", None)
 
-    xl = np.linspace(x.min(), x.max(), n_points)
+    from . import fitting
+    if kind in fitting.MODELS:  # nonlinear models and the user's own equation
+        res = fitting.fit_model(x, y, kind, expr=expr, n_points=n_points)
+        if res is None:
+            return None
+        return Trendline(res.x, res.y, res.equation, res.r2,
+                         res.lower if confidence else None, res.upper if confidence else None)
+
+    xl = fitting.fit_grid(x, n_points)
+    band = None
+    if confidence:  # every Excel kind is a straight-line fit in some space
+        design, line, target, back = _linear_form(kind, x, xl, y, order)
+        if design is not None:
+            _, lo, hi = fitting.linear_band(design, line, target)
+            if lo is not None:
+                band = (back(lo), back(hi))
     if kind == "linear":
         b, a = np.polyfit(x, y, 1)
         pred, yl = a + b * x, a + b * xl
@@ -331,7 +439,6 @@ def fit_trendline(x: np.ndarray, y: np.ndarray, kind: str, order: int = 2,
     elif kind == "logarithmic":
         if (x <= 0).any():
             return None
-        xl = np.linspace(x.min(), x.max(), n_points)
         b, a = np.polyfit(np.log(x), y, 1)
         pred, yl = a + b * np.log(x), a + b * np.log(xl)
         eq = f"y = {b:.4g}ln(x) {_signed(a)}"
@@ -348,7 +455,26 @@ def fit_trendline(x: np.ndarray, y: np.ndarray, kind: str, order: int = 2,
     ss_res = float(np.sum((y - pred) ** 2))
     ss_tot = float(np.sum((y - y.mean()) ** 2))
     r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else None
-    return Trendline(xl, yl, eq, r2)
+    return Trendline(xl, yl, eq, r2, *(band or (None, None)))
+
+
+def _linear_form(kind: str, x: np.ndarray, xl: np.ndarray, y: np.ndarray, order: int):
+    """Design matrices that make ``kind`` a linear least-squares fit, the target
+    it is fitted to, and the map back to y (for the confidence band)."""
+    same = lambda v: v  # noqa: E731
+    if kind == "linear":
+        return np.c_[np.ones_like(x), x], np.c_[np.ones_like(xl), xl], y, same
+    if kind == "polynomial":
+        o = int(min(max(order, 2), 6, len(x) - 1))
+        return np.vander(x, o + 1), np.vander(xl, o + 1), y, same
+    if kind == "logarithmic" and (x > 0).all():
+        return np.c_[np.ones_like(x), np.log(x)], np.c_[np.ones_like(xl), np.log(xl)], y, same
+    if kind == "exponential" and (y > 0).all():
+        return np.c_[np.ones_like(x), x], np.c_[np.ones_like(xl), xl], np.log(y), np.exp
+    if kind == "power" and (x > 0).all() and (y > 0).all():
+        return (np.c_[np.ones_like(x), np.log(x)], np.c_[np.ones_like(xl), np.log(xl)],
+                np.log(y), np.exp)
+    return None, None, None, None
 
 
 def _signed(v: float) -> str:

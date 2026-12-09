@@ -10,14 +10,25 @@ from graphsuite.chart_spec import CHART_FAMILIES, ChartSpec
 @pytest.mark.parametrize("family,variant",
                          [(f, v) for f in CHART_FAMILIES for v in CHART_FAMILIES[f]])
 def test_every_variant_renders(wide_df, family, variant):
-    x = "row" if family == "X Y (Scatter)" else "month"
-    df = wide_df.assign(row=range(1, len(wide_df) + 1))
-    spec = ChartSpec(chart_family=family, variant=variant, x=x, y=["north", "south"])
+    x = "row" if family in ("X Y (Scatter)", "Method Comparison") else "month"
+    df = wide_df.assign(row=range(1, len(wide_df) + 1), east=[3, 4, 5, 6])
+    y = ["north", "south", "east"] if family == "Ternary" else ["north", "south"]
+    spec = ChartSpec(chart_family=family, variant=variant, x=x, y=y)
     fig = plotter.render(df, spec)
     assert isinstance(fig, Figure)
     ax = fig.axes[0]
     if family == "Heatmap":
         assert len(fig.axes) == 2  # a colour scale instead of a legend
+    elif family == "3D":
+        assert ax.name == "3d"
+    elif family == "Ternary":
+        assert any(ln.get_gid() == "series:north" for ln in ax.lines)  # one set of points
+    elif variant == "Stacked Panels (Shared X)":
+        assert len(ax._pgs_panels) == 2  # one panel per series, names on their Y axes
+    elif family == "Statistical" and not variant.startswith("Histogram"):
+        assert ax.get_xticklabels()  # groups are named on the axis, not in a legend
+    elif variant == "Bubble":
+        assert ax.collections  # one series, sized by the other: no legend needed
     else:
         assert ax.get_legend() is not None  # two series -> legend
     fig.canvas.draw()  # full draw catches layout errors
@@ -445,3 +456,187 @@ def test_callout_tail_joins_box_like_a_chat_bubble():
     for tail in tails:  # the tip ends at the ring, the base sits on (and just inside) the box
         xy = tail.get_xy()
         assert len(xy) >= 5
+
+
+def _peaks():
+    import numpy as np
+    import pandas as pd
+    x = np.linspace(200, 800, 61)
+    return pd.DataFrame({"x": x, "a": 0.2 + np.exp(-((x - 400) / 30) ** 2),
+                         "b": 50 + 40 * np.exp(-((x - 600) / 40) ** 2),
+                         "w": np.linspace(1, 10, 61)})
+
+
+def test_two_y_axes_puts_series_on_the_right():
+    import numpy as np
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Two Y Axes", x="x", y=["a", "b"])
+    fig = plotter.render(df, spec)
+    fig.canvas.draw()
+    ax, ax2 = fig.axes[0], plotter.secondary_axes(fig)
+    assert ax2 is not None and ax2.get_ylim()[1] > 80 and ax.get_ylim()[1] < 2
+    assert ax2.yaxis.label.get_text() == "b" and ax2.yaxis.label.get_gid() == "axis_title_y2"
+    assert {ln.get_gid() for ln in ax2.lines} == {"series:b"}
+    # Clicking the right-hand line or axis selects them
+    px, py = ax2.transData.transform((600, 90))
+    assert plotter.hit_test(fig, px, py) == "series:b"
+    bb = ax2.yaxis.get_tightbbox(fig._get_renderer())  # noqa: SLF001
+    assert plotter.hit_test(fig, bb.x0 + 2, (bb.y0 + bb.y1) / 2) in ("y2_axis", "axis_title_y2")
+    # The crosshair reads true values off the right-hand scale
+    data = plotter.prepare(df, spec)
+    hit = plotter.nearest_point(fig, px, py, data, spec)
+    assert hit[0] == "b" and abs(hit[1] - 600) < 1 and abs(hit[2] - 90) < 1
+    # Explicit choice instead of the variant's default
+    spec2 = ChartSpec(chart_family="Line", variant="Line", x="x", y=["a", "b"], secondary_y=["a"])
+    fig = plotter.render(df, spec2)
+    assert {ln.get_gid() for ln in plotter.secondary_axes(fig).lines} == {"series:a"}
+    assert np.isclose(plotter.series_transform(fig, "b").transform((0, 0)),
+                      fig.axes[0].transData.transform((0, 0))).all()
+
+
+def test_waterfall_offsets_traces_but_reads_true_values():
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Offset Lines (Waterfall)", x="x",
+                     y=["a", "b"])
+    spec.style.waterfall_offset = 100.0
+    fig = plotter.render(df, spec)
+    ax = fig.axes[0]
+    assert ax.get_ylim()[1] > 140  # the second trace sits 100 higher
+    assert list(ax.get_yticks()) == []
+    data = plotter.prepare(df, spec)
+    px, py = plotter.series_transform(fig, "b").transform((600, 90))
+    hit = plotter.nearest_point(fig, px, py, data, spec)
+    assert hit[0] == "b" and abs(hit[2] - 90) < 1  # not 190
+
+
+@pytest.mark.parametrize("variant", ["Stem (Drop Lines)", "Stem with Markers"])
+def test_stem_draws_drop_lines(variant):
+    from matplotlib.collections import LineCollection
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant=variant, x="x", y=["a", "b"])
+    ax = plotter.render(df, spec).axes[0]
+    stems = [c for c in ax.collections if isinstance(c, LineCollection)
+             and c.get_gid() == "series:a"]
+    assert stems and len(stems[0].get_segments()) == 61
+    assert len(ax.get_legend().get_lines()) == 2
+
+
+def test_area_fills_under_each_curve_and_range_between_two():
+    from matplotlib.collections import PolyCollection
+    df = _peaks()
+    for variant, n in (("Area", 2), ("Range Area (Between Two Series)", 1)):
+        spec = ChartSpec(chart_family="Line", variant=variant, x="x", y=["a", "b"])
+        ax = plotter.render(df, spec).axes[0]
+        fills = [c for c in ax.collections if isinstance(c, PolyCollection)]
+        assert len(fills) == n, variant
+
+
+def test_bubble_size_from_z_or_last_series():
+    import numpy as np
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Bubble", x="x", y=["a", "w"])
+    ax = plotter.render(df, spec).axes[0]
+    sc = [c for c in ax.collections if c.get_gid() == "series:a"]
+    sizes = sc[0].get_sizes()
+    assert len(sc) == 1 and np.isclose(sizes.max(), spec.style.bubble_size ** 2)
+    assert sizes[0] < sizes[-1]  # w grows along x
+    assert not [c for c in ax.collections if c.get_gid() == "series:w"]
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Bubble", x="x", y=["a", "b"], z="w")
+    ax = plotter.render(df, spec).axes[0]
+    assert {c.get_gid() for c in ax.collections} >= {"series:a", "series:b"}
+
+
+@pytest.mark.parametrize("variant,xlog,ylog", [("Log-Log", True, True),
+                                               ("Semi-Log (Log Y)", False, True),
+                                               ("Semi-Log (Log X)", True, False)])
+def test_log_variants(variant, xlog, ylog):
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant=variant, x="x", y=["a"])
+    ax = plotter.render(df, spec).axes[0]
+    assert (ax.get_xscale() == "log") == xlog and (ax.get_yscale() == "log") == ylog
+
+
+def test_ternary_coordinates():
+    import numpy as np
+    x, y = plotter.ternary_xy([100, 0, 0, 1], [0, 100, 0, 1], [0, 0, 100, 1])
+    assert np.allclose(x, [0.5, 0.0, 1.0, 0.5]) and np.allclose(y[:3], [np.sqrt(3) / 2, 0, 0])
+    assert np.isclose(y[3], np.sqrt(3) / 6)  # equal parts sit at the centre
+
+
+def test_panels_share_x_and_click_to_select():
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Stacked Panels (Shared X)", x="x",
+                     y=["a", "b"])
+    fig = plotter.render(df, spec)
+    fig.canvas.draw()
+    top, bottom = fig.axes[0]._pgs_panels
+    assert top.get_ylabel() == "a" and bottom.get_ylabel() == "b"
+    assert bottom.get_xlabel() == "x" and top.get_shared_x_axes().joined(top, bottom)
+    px, py = bottom.transData.transform((600, 90))
+    assert plotter.hit_test(fig, px, py) == "series:b"
+    hit = plotter.nearest_point(fig, px, py, plotter.prepare(df, spec), spec)
+    assert hit[0] == "b" and abs(hit[2] - 90) < 1
+
+
+def test_energy_diagram_levels_and_connectors():
+    import pandas as pd
+    df = pd.DataFrame({"State": ["R", "TS", "P"], "E": [0.0, 20.0, -5.0]})
+    for variant, n_conn_pts in (("Energy Levels", 2), ("Energy Levels (Curved Connectors)", 40)):
+        spec = ChartSpec(chart_family="Energy Diagram", variant=variant, x="State", y=["E"])
+        ax = plotter.render(df, spec).axes[0]
+        levels = [ln for ln in ax.lines if len(ln.get_xdata()) == 2 and ln.get_ydata()[0] == ln.get_ydata()[1]]
+        conns = [ln for ln in ax.lines if len(ln.get_xdata()) == n_conn_pts and ln not in levels]
+        assert len(levels) == 3 and len(conns) == 2
+        assert [t.get_text() for t in ax.get_xticklabels()] == ["R", "TS", "P"]
+
+
+def test_parity_and_bland_altman():
+    import numpy as np
+    import pandas as pd
+    ref = np.linspace(1, 10, 20)
+    df = pd.DataFrame({"ref": ref, "new": ref + 0.5})
+    ax = plotter.render(df, ChartSpec(chart_family="Method Comparison", variant="Parity Plot",
+                                      x="ref", y=["new"])).axes[0]
+    assert ax.get_xlim() == ax.get_ylim()  # square, equal ranges around y = x
+    assert any("R²" in t.get_text() for t in ax.texts)
+    ax = plotter.render(df, ChartSpec(chart_family="Method Comparison", variant="Bland-Altman",
+                                      x="ref", y=["new"])).axes[0]
+    texts = [t.get_text() for t in ax.texts]
+    assert "Mean 0.5" in texts and ax.get_ylabel().startswith("Difference")
+
+
+@pytest.mark.parametrize("variant", ["Radar", "Filled Radar"])
+def test_radar_spokes_are_the_x_values(variant):
+    import pandas as pd
+    df = pd.DataFrame({"p": ["a", "b", "c", "d", "e"], "s1": [1, 2, 3, 4, 5], "s2": [5, 4, 3, 2, 1]})
+    ax = plotter.render(df, ChartSpec(chart_family="Polar", variant=variant, x="p",
+                                      y=["s1", "s2"])).axes[0]
+    assert ax.name == "polar"
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["a", "b", "c", "d", "e"]
+    outline = [ln for ln in ax.lines if ln.get_gid() == "series:s1" and len(ln.get_xdata()) == 6]
+    assert outline  # closed back to the first spoke
+
+
+def test_3d_charts_follow_the_saved_view_and_z_column():
+    import numpy as np
+    import pandas as pd
+    t = np.linspace(0, 10, 30)
+    df = pd.DataFrame({"x": np.cos(t), "y": np.sin(t), "z": t, "w": t * 2})
+    spec = ChartSpec(chart_family="3D", variant="3D Scatter", x="x", y=["y"], z="z")
+    spec.style.view_elev, spec.style.view_azim = 40.0, 10.0
+    ax = plotter.render(df, spec).axes[0]
+    assert (ax.elev, ax.azim) == (40.0, 10.0) and ax.get_zlabel() == "z"
+    assert ax.get_zlim()[1] >= 10
+    # Without a Z column the last series is Z
+    spec = ChartSpec(chart_family="3D", variant="3D Line", x="x", y=["y", "w"])
+    ax = plotter.render(df, spec).axes[0]
+    assert ax.get_zlabel() == "w" and ax.get_zlim()[1] >= 20
+    # Surface from one Y column per row (like Heatmap), or from long X, Y, Z data
+    wide = pd.DataFrame({"x": [1.0, 2, 3], "10": [1.0, 2, 3], "20": [2.0, 3, 4]})
+    ax = plotter.render(wide, ChartSpec(chart_family="3D", variant="3D Surface", x="x",
+                                        y=["10", "20"])).axes[0]
+    assert ax.get_ylim()[1] >= 20  # numeric series names become Y positions
+    long = pd.DataFrame([(a, b, a * b) for a in range(4) for b in range(3)], columns=list("abc"))
+    ax = plotter.render(long, ChartSpec(chart_family="3D", variant="3D Wireframe", x="a",
+                                        y=["b"], z="c")).axes[0]
+    assert ax.get_zlabel() == "c"

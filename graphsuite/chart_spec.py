@@ -30,7 +30,9 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Line",
         "Line with Markers",
         "Step",
+        "Area",
         "Stacked Area",
+        "Range Area (Between Two Series)",
     ],
     "X Y (Scatter)": [
         "Scatter",
@@ -38,6 +40,16 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Scatter with Smooth Lines",
         "Scatter with Straight Lines and Markers",
         "Scatter with Straight Lines",
+        "Stem (Drop Lines)",
+        "Stem with Markers",
+        "Offset Lines (Waterfall)",
+        "Bubble",
+        "Two Y Axes",
+        "Log-Log",
+        "Semi-Log (Log Y)",
+        "Semi-Log (Log X)",
+        "Stacked Panels (Shared X)",
+        "Peak Fit (Deconvolution)",
     ],
     "Bar/Column": [
         "Clustered Column",
@@ -53,13 +65,51 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Heatmap",
         "Contour Map",
     ],
+    # Distributions: each Y column (or each Group value) is one group of values.
+    "Statistical": [
+        "Histogram",
+        "Histogram with Density Curve",
+        "Box and Whisker",
+        "Violin",
+        "Raincloud",
+    ],
+    # X = angle in degrees (Polar) or category around the circle (Radar).
+    "Polar": [
+        "Polar Line",
+        "Polar Scatter",
+        "Radar",
+        "Filled Radar",
+    ],
+    # The first three Y columns are the components A, B, C (any total).
+    "Ternary": [
+        "Ternary Scatter",
+        "Ternary Line",
+    ],
+    # X = state (R, TS1, INT, P...); each Y series is one pathway's energies.
+    "Energy Diagram": [
+        "Energy Levels",
+        "Energy Levels (Curved Connectors)",
+    ],
+    # Surface/Wireframe: each Y column is one row of the grid (like Heatmap), or
+    # X, one Y and a Z column as long data. Scatter/Line: X, Y and Z columns.
+    "3D": [
+        "3D Surface",
+        "3D Wireframe",
+        "3D Scatter",
+        "3D Line",
+    ],
+    # X = reference / method 1, each Y = predicted / method 2.
+    "Method Comparison": [
+        "Parity Plot",
+        "Bland-Altman",
+    ],
 }
 
 #: Families the plotter can draw today.
 IMPLEMENTED_FAMILIES: tuple[str, ...] = tuple(CHART_FAMILIES)
 
 #: Families whose X axis must be numeric.
-NUMERIC_X_FAMILIES: tuple[str, ...] = ("X Y (Scatter)",)
+NUMERIC_X_FAMILIES: tuple[str, ...] = ("X Y (Scatter)", "Method Comparison")
 
 #: Aggregations understood by :mod:`graphsuite.transforms`.
 AGGREGATIONS: tuple[str, ...] = ("none", "mean", "median", "sum", "min", "max", "count", "std")
@@ -70,6 +120,7 @@ ERROR_BAR_KINDS: dict[str, str] = {
     "std_error": "Standard Error",
     "percentage": "Percentage",
     "std_dev": "Standard Deviation",
+    "ci95": "95% Confidence Interval",
     "fixed": "Fixed Value",
     "custom": "Custom (from columns)",
 }
@@ -89,6 +140,14 @@ TRENDLINE_KINDS: dict[str, str] = {
     "polynomial": "Polynomial",
     "power": "Power",
     "moving_average": "Moving Average",
+    # Nonlinear least squares (SciPy), Format Data Series › Trendline
+    "gaussian": "Gaussian",
+    "lorentzian": "Lorentzian",
+    "sigmoid": "Sigmoid (4-parameter logistic)",
+    "exp_decay": "Exponential decay with offset",
+    "exp_rise": "Exponential rise to maximum",
+    "michaelis_menten": "Michaelis-Menten",
+    "custom": "Custom equation",
 }
 
 LEGEND_POSITIONS: tuple[str, ...] = ("none", "right", "top", "left", "bottom", "best")
@@ -177,6 +236,19 @@ class StyleOptions:
     xlabel_xy: list[float] | None = None  # centre of the horizontal axis title
     ylabel_xy: list[float] | None = None  # centre of the vertical axis title
     plot_rect: list[float] | None = None  # plot area [left, bottom, width, height]
+    y2label: str = ""  # secondary (right) axis title; empty -> its series' name(s)
+    waterfall_offset: float | None = None  # Offset Lines: Y step between series; None = auto
+    waterfall_shift: float = 0.0  # Offset Lines: X step between series (cascade)
+    bubble_size: float = 28.0  # Bubble: diameter (pt) of the largest bubble
+    view_elev: float = 25.0  # 3D charts: camera height (degrees), set by dragging
+    view_azim: float = -60.0  # 3D charts: camera direction (degrees)
+    peak_shape: str = "gaussian"  # Peak Fit: gaussian | lorentzian | voigt
+    peak_count: int = 0  # Peak Fit: number of peaks; 0 = find them
+    peak_baseline: bool = True  # Peak Fit: fit a straight baseline under the peaks
+    peak_table: bool = True  # Peak Fit: list centre, height, FWHM and area on the chart
+    hist_bins: int | None = None  # Histogram: number of bins; None = automatic
+    dist_points: bool = False  # Box / Violin: show the raw values as dots
+    dist_mean: bool = True  # Box / Violin / Raincloud: mark the mean
     inverted: bool = False  # high contrast: black background, white text (greys flipped)
     background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
     plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)
@@ -245,6 +317,8 @@ class SeriesStyle:
     cap: str = "round"
     join: str = "round"
     smooth: bool | None = None  # None -> decided by the chart variant
+    smooth_method: str = "auto"  # key of transforms.SMOOTH_METHODS
+    smooth_amount: float = 1.0  # smoothing spline: how much it smooths (0 = through points)
     # Marker
     marker: str = "automatic"  # one of MARKER_MODES
     marker_shape: str = "circle"
@@ -255,6 +329,8 @@ class SeriesStyle:
     fill: str | None = None  # None -> line colour
     # Per-series extras
     error_column: str | None = None  # used when this series' error type is "custom"
+    error_minus_column: str | None = None  # custom: a different column below (asymmetric)
+    x_error_column: str | None = None  # horizontal error bars from this column
     # This series' own error bars; None = same as the chart (elements.error_*)
     error_kind: str | None = None  # key of ERROR_BAR_KINDS
     error_amount: float | None = None
@@ -279,6 +355,8 @@ class SeriesStyle:
     trend_period: int = 2
     trend_show_equation: bool = False
     trend_show_r2: bool = False
+    trend_equation: str = ""  # Custom equation trendline, e.g. "a*exp(-b*x) + c"
+    trend_confidence: bool = False  # shade the 95% confidence band of the fit
 
 
 ANNOTATION_KINDS: tuple[str, ...] = ("point", "text", "stroke")
@@ -331,14 +409,15 @@ class ChartSpec:
     x: str | None = None
     y: list[str] = field(default_factory=list)
     group: str | None = None
-    z: str | None = None  # reserved for Surface / colour encodings
-    secondary_y: list[str] = field(default_factory=list)  # reserved for Y2 axis
+    z: str | None = None  # Bubble size / 3D Z column (None = the last Y column)
+    secondary_y: list[str] = field(default_factory=list)  # series on the right (Y2) axis
     transforms: dict[str, Any] = field(default_factory=dict)
     overlays: list[dict[str, Any]] = field(default_factory=list)  # reserved
     style: StyleOptions = field(default_factory=StyleOptions)
     elements: ChartElements = field(default_factory=ChartElements)
     x_axis: AxisOptions = field(default_factory=AxisOptions)
     y_axis: AxisOptions = field(default_factory=AxisOptions)
+    y2_axis: AxisOptions = field(default_factory=AxisOptions)  # secondary (right) axis
     series: dict[str, SeriesStyle] = field(default_factory=dict)
     annotations: list[Annotation] = field(default_factory=list)
 
@@ -359,7 +438,8 @@ class ChartSpec:
     def from_dict(cls, data: dict[str, Any]) -> "ChartSpec":
         kwargs = _filter(cls, data)
         for name, sub in (("style", StyleOptions), ("elements", ChartElements),
-                          ("x_axis", AxisOptions), ("y_axis", AxisOptions)):
+                          ("x_axis", AxisOptions), ("y_axis", AxisOptions),
+                          ("y2_axis", AxisOptions)):
             if isinstance(kwargs.get(name), dict):
                 kwargs[name] = sub(**_filter(sub, kwargs[name]))
         if isinstance(kwargs.get("series"), dict):
@@ -393,8 +473,10 @@ class ChartSpec:
 
         if not self.y:
             problems.append("Choose at least one Y column.")
-        if self.group and len(self.y) > 1:
+        if self.group and len(self.y) > 1 and self.chart_family != "Ternary":
             problems.append("Use either a Group column or several Y columns, not both.")
+        if self.chart_family == "Ternary" and len(self.y) < 3:
+            problems.append("Ternary charts need three Y columns (components A, B and C).")
 
         agg = self.transforms.get("aggregate", "none")
         if agg not in AGGREGATIONS:
@@ -414,7 +496,7 @@ class ChartSpec:
             for label, col in [("X", self.x), ("Group", self.group), ("Z", self.z)]:
                 if col and col not in cols:
                     problems.append(f"{label} column '{col}' is not in the dataset.")
-            for col in [*self.y, *self.secondary_y]:
+            for col in self.y:
                 if col not in cols:
                     problems.append(f"Y column '{col}' is not in the dataset.")
                 elif agg != "count" and not pd.api.types.is_numeric_dtype(df[col]):
