@@ -964,9 +964,10 @@ class MainWindow(QMainWindow):
         setattr(self.spec.elements, attr, value)
         if attr == "legend":  # a chosen position replaces a dragged one
             self.spec.elements.legend_xy = None
-        if attr == "error_bars":  # choosing error bars again brings back deleted ones
+        if attr == "error_bars":  # the chart-wide choice applies to every series again
             for st in self.spec.series.values():
                 st.error_bars_visible = True
+                st.error_kind = st.error_amount = st.error_direction = None
         if attr == "error_bars" and value == "custom":
             self._link_error_columns()
         self.render()
@@ -1101,7 +1102,8 @@ class MainWindow(QMainWindow):
         """Draw errors as bars, a shaded band that widens with the error, or both."""
         for name in names or list(self.spec.y):
             self.spec.series_style(name).error_style = style
-        if self.spec.elements.error_bars == "none":
+        own = [self.spec.series_style(n).error_kind for n in names or list(self.spec.y)]
+        if self.spec.elements.error_bars == "none" and not any(k and k != "none" for k in own):
             self.spec.elements.error_bars = "custom" if any(
                 self.spec.series_style(n).error_column for n in self.spec.y) else "std_error"
         self.render()

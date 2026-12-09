@@ -38,6 +38,7 @@ from .chart_spec import (
     TRENDLINE_KINDS,
     ChartSpec,
 )
+from .data_loader import guess_error_column
 from .widgets import CollapsibleSection, ColorButton
 
 FONTS = ["sans-serif", "serif", "Arial", "Helvetica", "Calibri", "Times New Roman",
@@ -461,14 +462,18 @@ class FormatPane(QWidget):
                     st.color or auto_color)
 
         sec = self._section("Error Bars", expanded=False)
-        sec.add_row("", QLabel("Type, direction and caps apply to all series."))
-        self._combo(sec, "Type", ERROR_BAR_KINDS, lambda: el.error_bars,
-                    lambda v: setattr(el, "error_bars", v))
-        self._combo(sec, "Direction", ERROR_DIRECTIONS, lambda: el.error_direction,
-                    lambda v: setattr(el, "error_direction", v))
-        self._check(sec, "End caps", lambda: el.error_cap, lambda v: setattr(el, "error_cap", v))
-        self._optional_float(sec, "Amount (%, value or n×SD)", lambda: el.error_amount,
-                             lambda v: setattr(el, "error_amount", v))
+        sec.add_row("", QLabel("Type, amount and direction for this series only.\n"
+                               "Add Chart Element › Error Bars sets every series."))
+        kinds = {"chart": "Same as chart"} | ERROR_BAR_KINDS
+        self._combo(sec, "Type", kinds, lambda: st.error_kind or "chart",
+                    lambda v: self._set_series_error_kind(st, None if v == "chart" else v))
+        dirs = {"chart": "Same as chart"} | {d: d.capitalize() for d in ERROR_DIRECTIONS}
+        self._combo(sec, "Direction", dirs, lambda: st.error_direction or "chart",
+                    lambda v: setattr(st, "error_direction", None if v == "chart" else v))
+        self._optional_float(sec, "Amount (%, value or n×SD)", lambda: st.error_amount,
+                             lambda v: setattr(st, "error_amount", v))
+        self._check(sec, "End caps (all series)", lambda: el.error_cap,
+                    lambda v: setattr(el, "error_cap", v))
         cols = {"": "(none)"} | {c: c for c in self.columns}
         self._combo(sec, "Custom error column", cols, lambda: st.error_column or "",
                     lambda v: setattr(st, "error_column", v or None))
@@ -514,6 +519,14 @@ class FormatPane(QWidget):
                     lambda v: setattr(st, "trend_show_equation", v))
         self._check(sec, "Display R-squared on chart", lambda: st.trend_show_r2,
                     lambda v: setattr(st, "trend_show_r2", v))
+
+    def _set_series_error_kind(self, st, kind: str | None) -> None:
+        st.error_kind = kind
+        if kind and kind != "none":
+            st.error_bars_visible = True  # picking a type brings back deleted bars
+        if kind == "custom" and not st.error_column:
+            name = next((n for n, s in self.spec.series.items() if s is st), None)
+            st.error_column = guess_error_column(self.columns, name) if name else None
 
     def _build_annotation(self, index: int) -> None:
         if index >= len(self.spec.annotations):
