@@ -640,3 +640,51 @@ def test_3d_charts_follow_the_saved_view_and_z_column():
     ax = plotter.render(long, ChartSpec(chart_family="3D", variant="3D Wireframe", x="a",
                                         y=["b"], z="c")).axes[0]
     assert ax.get_zlabel() == "c"
+
+
+def test_inverted_chart_shows_chosen_colours_as_chosen():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec, swap_black_and_white
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["y"])
+    spec.style.title = "Growth"
+    swap_black_and_white(spec)  # what Chart › Invert Colors does to the settings
+    spec.style.inverted = spec.style.inverted_settings = True
+    assert spec.style.background == "#000000"  # the setting says what shows
+    spec.style.title_color = "#ffffff"
+    spec.series_style("y").color = "#000000"
+    fig = plotter.render(df, spec)
+    ax = fig.axes[0]
+    assert to_hex(fig.get_facecolor()) == "#000000"
+    assert to_hex(ax.title.get_color()) == "#ffffff"  # white picked -> white shown
+    line = [ln for ln in ax.lines if ln.get_gid() == "series:y"][0]
+    assert to_hex(line.get_color()) == "#000000"
+    assert spec.style.title_color == "#ffffff"  # drawing left the settings alone
+
+
+def test_callout_box_has_its_own_fill_and_border():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+    from matplotlib.patches import FancyBboxPatch
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import Annotation, ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7]})
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="t", y=["y"])
+    spec.annotations.append(Annotation(kind="point", x=2, y=6, series="y", color="#ff0000",
+                                       box_fill="#ffff00", box_fill_transparency=50,
+                                       box_line="#0000ff", box_line_width=2, box_corners="square"))
+    fig = plotter.render(df, spec)
+    box = [p for p in fig.axes[0].artists + fig.axes[0].patches
+           if isinstance(p, FancyBboxPatch) and p.get_gid() == "annotation:0"][0]
+    assert to_hex(box.get_facecolor()) == "#ffff00" and abs(box.get_facecolor()[3] - 0.5) < 1e-6
+    assert to_hex(box.get_edgecolor()) == "#0000ff" and box.get_linewidth() == 2
+    text = [t for t in fig.axes[0].texts if t.get_gid() == "annotation:0"][0]
+    assert to_hex(text.get_color()) == "#ff0000"
+    spec.annotations[0].box_line = None  # back to "same colour as text"
+    fig = plotter.render(df, spec)
+    box = [p for p in fig.findobj(FancyBboxPatch) if p.get_gid() == "annotation:0"][0]
+    assert to_hex(box.get_edgecolor()) == "#ff0000"

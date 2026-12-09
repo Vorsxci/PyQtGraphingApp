@@ -1165,9 +1165,23 @@ class MainWindow(QMainWindow):
         self.text_bar.show_props(text_props(self.spec, target, auto))
 
     def set_inverted(self, on: bool) -> None:
-        """Chart › Invert Colors: black background / white text, or back to white."""
-        self.spec.style.inverted = bool(on)
+        """Chart › Invert Colors: black background / white text, or back to white.
+        Black and white colour settings are swapped too, so each setting names the
+        colour it shows (picking white then gives white)."""
+        from .chart_spec import swap_black_and_white
+
+        st = self.spec.style
+        if on and not st.inverted:
+            swap_black_and_white(self.spec)
+            st.inverted_settings = True
+        elif not on and st.inverted:
+            if st.inverted_settings:  # (charts inverted by older versions were not swapped)
+                swap_black_and_white(self.spec)
+            st.inverted_settings = False
+        st.inverted = bool(on)
         self.render()
+        if not self.format_dock.isHidden() and self.selection.target:
+            self.format_pane.select(self.selection.target, rebuild_always=True)
 
     def text_format_changed(self) -> None:
         """The Font toolbar changed the selected text: redraw and update the pane."""

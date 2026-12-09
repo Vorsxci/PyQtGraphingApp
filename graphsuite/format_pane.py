@@ -605,6 +605,40 @@ class FormatPane(QWidget):
             name = next((n for n, s in self.spec.series.items() if s is st), None)
             st.error_column = guess_error_column(self.columns, name) if name else None
 
+    def _build_box(self, a, point_label: bool) -> None:
+        """Fill and border of a point label's or text box's box, like a shape."""
+        sec = self._section("Box Fill")
+        self._color(sec, "Fill", lambda: a.box_fill or "#ffffff",
+                    lambda c: setattr(a, "box_fill", None if c in (None, "#ffffff") else c),
+                    allow_auto=False, allow_none=True)
+        default_t = 8 if point_label else 0
+        self._spin(sec, "Transparency", 0, 100, 5,
+                   lambda: default_t if a.box_fill_transparency is None else a.box_fill_transparency,
+                   lambda v: setattr(a, "box_fill_transparency", v), " %", 0)
+        sec = self._section("Box Border")
+        same = self._check(sec, "Same color as text", lambda: a.box_line is None,
+                           lambda v: setattr(a, "box_line", None if v else (a.color or "#000000")))
+        color = self._color(sec, "Color", lambda: a.box_line,
+                            lambda c: setattr(a, "box_line", c), a.color or "#000000",
+                            allow_none=True)
+        color.setToolTip("Automatic = same colour as the text")
+
+        def picked(c):
+            same.blockSignals(True)
+            same.setChecked(c is None)
+            same.blockSignals(False)
+        color.colorChanged.connect(picked)
+        same.toggled.connect(lambda _v: color.set_color(a.box_line))
+        default_w = 0.7 if point_label else 0.8
+        self._spin(sec, "Width", 0, 12, 0.25,
+                   lambda: default_w if a.box_line_width is None else a.box_line_width,
+                   lambda v: setattr(a, "box_line_width", v), " pt", 2)
+        self._combo(sec, "Dash type", {k: k.capitalize() for k in DASH_STYLES},
+                    lambda: a.box_line_dash, lambda v: setattr(a, "box_line_dash", v))
+        self._combo(sec, "Corners", {"rounded": "Rounded", "square": "Square"},
+                    lambda: a.box_corners or ("rounded" if point_label else "square"),
+                    lambda v: setattr(a, "box_corners", v))
+
     def _build_annotation(self, index: int) -> None:
         if index >= len(self.spec.annotations):
             return
@@ -622,10 +656,12 @@ class FormatPane(QWidget):
             self._check(sec, "Bold", lambda: a.bold, lambda v: setattr(a, "bold", v))
             if a.kind == "text":
                 self._check(sec, "Box around text", lambda: a.box, lambda v: setattr(a, "box", v))
+                self._build_box(a, point_label=False)
             else:
                 from .chart_spec import CONNECTORS
                 self._combo(sec, "Connector", CONNECTORS, lambda: a.connector,
                             lambda v: setattr(a, "connector", v))
+                self._build_box(a, point_label=True)
                 ring = self._section("Circle")
                 self._check(ring, "Show circle", lambda: a.ring, lambda v: setattr(a, "ring", v))
                 self._spin(ring, "Size", 0, 72, 0.5, lambda: a.ring_size or 0,
