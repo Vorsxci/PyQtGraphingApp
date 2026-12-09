@@ -731,3 +731,25 @@ def test_legend_settings_override_the_quick_style():
     el.legend_title = ""  # no title
     leg = plotter.render(df, spec).axes[0].get_legend()
     assert leg.get_title().get_text() == ""
+
+
+def test_export_keeps_a_legend_outside_the_plot(tmp_path, monkeypatch):
+    import pandas as pd
+    from matplotlib.figure import Figure
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    seen = {}
+    real = Figure.savefig
+
+    def spy(self, *args, **kwargs):
+        seen["extra"] = kwargs.get("bbox_extra_artists")
+        seen["legend"] = self.axes[0].get_legend()
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Figure, "savefig", spy)
+    df = pd.DataFrame({"t": [1, 2, 3], "a": [5.0, 6, 7], "b": [3.0, 4, 2]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["a", "b"])
+    spec.elements.legend = "right"
+    plotter.export(df, spec, tmp_path / "with.png", dpi=60)
+    # the tight crop must measure the legend too, or one beside the plot is cut off
+    assert seen["legend"] is not None and seen["legend"] in seen["extra"]

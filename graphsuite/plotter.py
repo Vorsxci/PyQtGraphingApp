@@ -191,7 +191,10 @@ def export(df: pd.DataFrame, spec: ChartSpec, path, dpi: int | None = None,
             face = "white"
     with publication_style(spec.style):
         # "No fill" backgrounds stay transparent in PNG/SVG/PDF.
-        fig.savefig(path, dpi=dpi, bbox_inches="tight", bbox_extra_artists=label_artists(fig),
+        # The legend, titles etc. (the default) plus point labels and text boxes, which
+        # stay out of the layout: passing only the labels would crop an outside legend.
+        extra = [*fig.get_default_bbox_extra_artists(), *label_artists(fig)]
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", bbox_extra_artists=extra,
                     facecolor=face,
                     edgecolor="none", format=fmt if fmt != "jpg" else "jpeg", **kwargs)
     return fig
