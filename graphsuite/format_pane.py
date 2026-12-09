@@ -30,6 +30,7 @@ from .chart_spec import (
     DATA_LABEL_POSITIONS,
     ERROR_BAR_KINDS,
     ERROR_DIRECTIONS,
+    ERROR_STYLES,
     JOIN_STYLES,
     LEGEND_POSITIONS,
     MARKER_SHAPES,
@@ -415,6 +416,33 @@ class FormatPane(QWidget):
         cols = {"": "(none)"} | {c: c for c in self.columns}
         self._combo(sec, "Custom error column", cols, lambda: st.error_column or "",
                     lambda v: setattr(st, "error_column", v or None))
+        self._combo(sec, "Show as", ERROR_STYLES, lambda: st.error_style,
+                    lambda v: setattr(st, "error_style", v))
+        sec.add_row("", QLabel("<b>Bars</b>"))
+        self._color(sec, "Error bar color", lambda: st.error_color, lambda c: setattr(st, "error_color", c),
+                    st.color or auto_color)
+        self._spin(sec, "Error bar width", 0, 10, 0.25, lambda: st.error_width or 0,
+                   lambda v: setattr(st, "error_width", v or None), " pt").setSpecialValueText("Auto")
+        self._combo(sec, "Error bar dash type", {k: k.capitalize() for k in DASH_STYLES},
+                    lambda: st.error_dash, lambda v: setattr(st, "error_dash", v))
+        self._combo(sec, "Error bar cap type", CAP_STYLES, lambda: st.error_line_cap,
+                    lambda v: setattr(st, "error_line_cap", v))
+        self._spin(sec, "End cap size", 0, 20, 0.5, lambda: st.error_cap_size,
+                   lambda v: setattr(st, "error_cap_size", v), " pt")
+        sec.add_row("", QLabel("<b>Shaded band</b>"))
+        self._color(sec, "Band color", lambda: st.band_color, lambda c: setattr(st, "band_color", c),
+                    st.color or auto_color)
+        self._spin(sec, "Band transparency", 0, 95, 5, lambda: st.band_transparency * 100,
+                   lambda v: setattr(st, "band_transparency", v / 100), " %", 0)
+        self._combo(sec, "Band smoothing", {"auto": "Same as line", "on": "Smooth", "off": "Straight"},
+                    lambda: {None: "auto", True: "on", False: "off"}[st.band_smooth],
+                    lambda v: setattr(st, "band_smooth", {"auto": None, "on": True, "off": False}[v]))
+        self._check(sec, "Band outline", lambda: st.band_outline,
+                    lambda v: setattr(st, "band_outline", v))
+        self._spin(sec, "Outline width", 0.25, 10, 0.25, lambda: st.band_outline_width,
+                   lambda v: setattr(st, "band_outline_width", v), " pt")
+        self._combo(sec, "Outline dash type", {k: k.capitalize() for k in DASH_STYLES},
+                    lambda: st.band_outline_dash, lambda v: setattr(st, "band_outline_dash", v))
 
         sec = self._section("Trendline", expanded=False)
         kinds = {"chart": "Same as chart"} | TRENDLINE_KINDS

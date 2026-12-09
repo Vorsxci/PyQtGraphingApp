@@ -536,10 +536,53 @@ def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarr
     minus = data.errors_minus[name].to_numpy(dtype=float)
     if not np.isfinite(plus).any():
         return
-    eb = ax.errorbar(x, y, yerr=np.vstack([minus, plus]), fmt="none", ecolor=look.color,
-                     alpha=look.alpha, elinewidth=max(0.6, look.width * 0.5),
-                     capsize=3 if spec.elements.error_cap else 0)
-    _tag(eb, f"errorbars:{name}")
+    st = look.style
+    gid = f"errorbars:{name}"
+    if st.error_style in ("band", "both"):
+        _draw_error_band(ax, x, y, minus, plus, look, gid)
+    if st.error_style == "band":
+        return
+    width = st.error_width or max(0.6, look.width * 0.5)
+    cap = _CAPS.get(st.error_line_cap, "butt")
+    eb = ax.errorbar(x, y, yerr=np.vstack([minus, plus]), fmt="none",
+                     ecolor=st.error_color or look.color, alpha=look.alpha, elinewidth=width,
+                     capsize=st.error_cap_size if spec.elements.error_cap else 0,
+                     capthick=width)
+    _tag(eb, gid)
+    for coll in eb[2]:  # the vertical bars
+        coll.set_linestyle(DASH_STYLES.get(st.error_dash, "-"))
+        coll.set_capstyle(cap)
+
+
+def _draw_error_band(ax: Axes, x: np.ndarray, y: np.ndarray, minus: np.ndarray,
+                     plus: np.ndarray, look: _Look, gid: str) -> None:
+    """A shaded band from y - error to y + error: the line widens where the
+    error is large, like a confidence band. Smoothed with the same curve as
+    the line, so it hugs it."""
+    st = look.style
+    minus = np.where(np.isfinite(minus), minus, 0.0)
+    plus = np.where(np.isfinite(plus), plus, 0.0)
+    lo, hi = y - minus, y + plus
+    smooth = look.smooth if st.band_smooth is None else bool(st.band_smooth)
+    if smooth:
+        xl, yl = smooth_curve(x, lo)
+        xh, yh = smooth_curve(x, hi)
+    else:
+        xl, yl, xh, yh = x, lo, x, hi
+    ok_l, ok_h = np.isfinite(xl) & np.isfinite(yl), np.isfinite(xh) & np.isfinite(yh)
+    px = np.concatenate([xh[ok_h], xl[ok_l][::-1]])
+    py = np.concatenate([yh[ok_h], yl[ok_l][::-1]])
+    if len(px) < 3:
+        return
+    color = st.band_color or look.color
+    alpha = (1.0 - min(max(st.band_transparency, 0.0), 1.0)) * look.alpha
+    (band,) = ax.fill(px, py, facecolor=color, alpha=alpha, edgecolor="none", zorder=1.5, gid=gid)
+    if st.band_outline:
+        kw = dict(color=color, linewidth=st.band_outline_width,
+                  linestyle=DASH_STYLES.get(st.band_outline_dash, "-"), alpha=look.alpha,
+                  zorder=1.6, gid=gid)
+        ax.plot(xh[ok_h], yh[ok_h], **kw)
+        ax.plot(xl[ok_l], yl[ok_l], **kw)
 
 
 def _draw_trendline(ax: Axes, x: np.ndarray, y: np.ndarray, name: str, look: _Look,
@@ -1070,7 +1113,7 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
                 pass
     for patch in reversed(ax.patches):
         gid = patch.get_gid() or ""
-        if gid.startswith("series:") and patch.contains_point((x_px, y_px)):
+        if gid.startswith(("series:", "errorbars:")) and patch.contains_point((x_px, y_px)):
             return gid
 
     if ax.get_window_extent(renderer).contains(x_px, y_px):

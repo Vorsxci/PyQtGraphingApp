@@ -63,6 +63,7 @@ from .chart_spec import (
     CONNECTORS,
     DATA_LABEL_POSITIONS,
     ERROR_BAR_KINDS,
+    ERROR_STYLES,
     ChartSpec,
     rename_column_in_spec,
 )
@@ -846,6 +847,15 @@ class MainWindow(QMainWindow):
         sub = m.addMenu("Error Bars")
         choice(sub, [(label, key) for key, label in ERROR_BAR_KINDS.items()], "error_bars")
         sub.addSeparator()
+        styles = {getattr(self.spec.series.get(n), "error_style", "bars") for n in self.spec.y} or {"bars"}
+        group = QActionGroup(sub)
+        for key, label in ERROR_STYLES.items():
+            a = sub.addAction("Show as " + label)
+            a.setCheckable(True)
+            a.setChecked(styles == {key})
+            group.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.set_error_style(k))
+        sub.addSeparator()
         sub.addAction("More Error Bar Options…", lambda: self.open_format(self._first_series("errorbars")))
         sub = m.addMenu("Gridlines")
         toggle(sub, "Primary Major Horizontal", "gridlines_major_y")
@@ -979,6 +989,15 @@ class MainWindow(QMainWindow):
         if not self.format_dock.isHidden():
             self.open_format(target)
 
+    def set_error_style(self, style: str, names: list[str] | None = None) -> None:
+        """Draw errors as bars, a shaded band that widens with the error, or both."""
+        for name in names or list(self.spec.y):
+            self.spec.series_style(name).error_style = style
+        if self.spec.elements.error_bars == "none":
+            self.spec.elements.error_bars = "custom" if any(
+                self.spec.series_style(n).error_column for n in self.spec.y) else "std_error"
+        self.render()
+
     def _element_name(self, target: str | None) -> str:
         if not target:
             return ""
@@ -1068,6 +1087,16 @@ class MainWindow(QMainWindow):
                     act.setChecked(abs(a.ring_width - width) < 1e-6)
                     group.addAction(act)
                     act.triggered.connect(lambda _=False, v=width, a=a: (setattr(a, "ring_width", v), self.render()))
+            elif target.startswith("errorbars:"):
+                name = target.split(":", 1)[1]
+                sub = m.addMenu("Show Errors As")
+                group = QActionGroup(sub)
+                for key, label in ERROR_STYLES.items():
+                    act = sub.addAction(label)
+                    act.setCheckable(True)
+                    act.setChecked(getattr(self.spec.series.get(name), "error_style", "bars") == key)
+                    group.addAction(act)
+                    act.triggered.connect(lambda _=False, k=key, n=name: self.set_error_style(k, [n]))
             elif a is not None and a.kind == "point":
                 sub = m.addMenu("Connector")
                 group = QActionGroup(sub)

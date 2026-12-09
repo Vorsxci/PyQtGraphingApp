@@ -68,6 +68,9 @@ ERROR_BAR_KINDS: dict[str, str] = {
     "custom": "Custom (from columns)",
 }
 ERROR_DIRECTIONS: tuple[str, ...] = ("both", "plus", "minus")
+#: How a line's errors are drawn: Excel-style bars, or a shaded band that widens
+#: with the error (the line "bells out" as the stdev grows), or both.
+ERROR_STYLES: dict[str, str] = {"bars": "Bars", "band": "Shaded band", "both": "Bars and band"}
 
 TRENDLINE_KINDS: dict[str, str] = {
     "none": "None",
@@ -224,6 +227,18 @@ class SeriesStyle:
     # Per-series extras
     error_column: str | None = None  # used when error_bars == "custom"
     error_bars_visible: bool = True  # False after deleting this series' error bars
+    error_style: str = "bars"  # one of ERROR_STYLES: bars, a shaded band, or both
+    error_color: str | None = None  # bars: None -> series colour
+    error_width: float | None = None  # bars: line width (pt); None -> half the series line
+    error_dash: str = "solid"
+    error_line_cap: str = "flat"  # bars: end of each bar line (round, flat, square)
+    error_cap_size: float = 3.0  # bars: width of the end caps (pt); 0 -> none
+    band_color: str | None = None  # band: None -> series colour
+    band_transparency: float = 0.75  # band: 0..1
+    band_smooth: bool | None = None  # band: None -> smooth when the line is smooth
+    band_outline: bool = False
+    band_outline_width: float = 0.8
+    band_outline_dash: str = "solid"
     trendline: str | None = None  # None -> elements.trendline
     trend_order: int = 2
     trend_period: int = 2
