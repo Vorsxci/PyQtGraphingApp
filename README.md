@@ -112,7 +112,8 @@ or `SEM S1` next to `S1` are attached to that series and can be shown with
 
 | Task | How |
 | --- | --- |
-| Format an element | Click it (series, error bars, trendline, title, axis, legend, plot or chart area) to open its options in the Format pane |
+| Format an element | Click it (series, error bars, trendline, title, axis, legend, plot or chart area) to open its options in the Format pane. `Ctrl`+click more elements to format them together (only the options they share are shown) |
+| Style the legend | *Format Legend*: quick styles (plain, box, rounded, shadow, shaded, thin outline, dark), then fill, border, font, title, columns, sample length, spacing and reverse order |
 | Move and resize | Drag titles, the legend, the plot area, labels and annotations; drag their handles to resize. Right-click › *Reset Position and Size* restores them |
 | Annotate | The crosshair pins point values as callouts, the text tool adds text boxes, and the pen draws or highlights. Annotations are saved and exported with the chart |
 | Error bars | Standard error, standard deviation, 95% confidence interval, percentage, fixed value or custom columns, set per series. Show them as bars, a shaded band, or both |

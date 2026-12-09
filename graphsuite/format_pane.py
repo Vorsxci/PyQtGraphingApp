@@ -599,6 +599,64 @@ class FormatPane(QWidget):
         self._spin(sec, "Font size", 0, 36, 0.5, lambda: el.legend_font_size or 0,
                    lambda v: setattr(el, "legend_font_size", v or None), " pt",
                    1).setSpecialValueText("Auto")
+        from .chart_spec import LEGEND_STYLES
+
+        def style_of():
+            return LEGEND_STYLES.get(el.legend_style, LEGEND_STYLES["plain"])
+
+        def pick_style(key):
+            el.legend_style = key
+            # a quick style replaces the look picked before (as in Excel)
+            el.legend_fill = el.legend_border = el.legend_text_color = None
+            el.legend_fill_transparency = el.legend_border_width = None
+            from PyQt6.QtCore import QTimer
+            QTimer.singleShot(0, self._rebuild)  # show the new style's colours
+        sec = self._section("Style")
+        self._combo(sec, "Quick style", {k: v[0] for k, v in LEGEND_STYLES.items()},
+                    lambda: el.legend_style, pick_style)
+
+        sec = self._section("Fill")
+        self._color(sec, "Fill", lambda: el.legend_fill or style_of()[2],
+                    lambda c: setattr(el, "legend_fill", c or "none"), allow_auto=False,
+                    allow_none=True)
+        self._spin(sec, "Transparency", 0, 100, 5,
+                   lambda: style_of()[3] if el.legend_fill_transparency is None
+                   else el.legend_fill_transparency,
+                   lambda v: setattr(el, "legend_fill_transparency", v), " %", 0)
+
+        sec = self._section("Border")
+        self._color(sec, "Color", lambda: el.legend_border or style_of()[4],
+                    lambda c: setattr(el, "legend_border", c or "none"), allow_auto=False,
+                    allow_none=True)
+        self._spin(sec, "Width", 0, 12, 0.25,
+                   lambda: style_of()[5] if el.legend_border_width is None else el.legend_border_width,
+                   lambda v: setattr(el, "legend_border_width", v), " pt", 2)
+
+        sec = self._section("Text")
+        self._combo(sec, "Font", {"": "Same as chart"} | {f: f for f in FONTS},
+                    lambda: el.legend_font or "", lambda v: setattr(el, "legend_font", v or None))
+        self._color(sec, "Color", lambda: el.legend_text_color,
+                    lambda c: setattr(el, "legend_text_color", c), style_of()[8] or "#000000")
+        self._check(sec, "Bold", lambda: el.legend_bold, lambda v: setattr(el, "legend_bold", v))
+        self._check(sec, "Italic", lambda: el.legend_italic,
+                    lambda v: setattr(el, "legend_italic", v))
+        self._check(sec, "Show title", lambda: el.legend_title != "",
+                    lambda v: setattr(el, "legend_title", None if v else ""))
+        self._text(sec, "Title", lambda: el.legend_title or "",
+                   lambda v: setattr(el, "legend_title", v or None),
+                   "Automatic (Group by column)")
+
+        sec = self._section("Layout")
+        self._int_spin(sec, "Columns", 0, 12, lambda: el.legend_columns,
+                       lambda v: setattr(el, "legend_columns", v)).setSpecialValueText("Automatic")
+        self._spin(sec, "Sample length", 0, 6, 0.25,
+                   lambda: el.legend_marker_length if el.legend_marker_length is not None else 2.0,
+                   lambda v: setattr(el, "legend_marker_length", v), " × font", 2)
+        self._spin(sec, "Entry spacing", 0, 3, 0.1,
+                   lambda: el.legend_spacing if el.legend_spacing is not None else 0.5,
+                   lambda v: setattr(el, "legend_spacing", v), " × font", 2)
+        self._check(sec, "Reverse order", lambda: el.legend_reverse,
+                    lambda v: setattr(el, "legend_reverse", v))
 
     def _build_series(self, name: str) -> None:
         spec = self.spec

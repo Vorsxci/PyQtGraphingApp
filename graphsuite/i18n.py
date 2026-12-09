@@ -482,6 +482,22 @@ _ROWS: list[tuple[str, str, str]] = [
     ("Rounded", "角丸", "圆角"),
     ("The selected elements have no options in common.",
      "選択した要素に共通のオプションはありません。", "所选元素没有共同的选项。"),
+    ("Quick style", "クイック スタイル", "快速样式"),
+    ("Plain (no frame)", "シンプル (枠なし)", "简洁 (无边框)"),
+    ("Box", "枠", "方框"),
+    ("Rounded box", "角丸の枠", "圆角框"),
+    ("Box with shadow", "影付きの枠", "带阴影的框"),
+    ("Shaded", "網かけ", "底纹"),
+    ("Thin outline", "細い枠線", "细边框"),
+    ("Show title", "タイトルを表示", "显示标题"),
+    ("Title", "タイトル", "标题"),
+    ("Columns", "列数", "列数"),
+    ("Sample length", "見本の長さ", "图例线长度"),
+    ("Entry spacing", "項目の間隔", "条目间距"),
+    ("Reverse order", "逆順", "倒序"),
+    ("Automatic (Group by column)", "自動 (グループ化の列)", "自动 (分组列)"),
+    ("Style", "スタイル", "样式"),
+    ("Layout", "レイアウト", "布局"),
 ]
 
 TABLE: dict[str, dict[str, str]] = {

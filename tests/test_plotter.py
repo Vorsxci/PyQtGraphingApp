@@ -688,3 +688,46 @@ def test_callout_box_has_its_own_fill_and_border():
     fig = plotter.render(df, spec)
     box = [p for p in fig.findobj(FancyBboxPatch) if p.get_gid() == "annotation:0"][0]
     assert to_hex(box.get_edgecolor()) == "#ff0000"
+
+
+@pytest.mark.parametrize("style", ["plain", "box", "rounded", "shadow", "shaded", "outline", "dark"])
+def test_every_legend_quick_style_draws(style):
+    import pandas as pd
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "a": [5.0, 6, 7], "b": [3.0, 4, 2]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["a", "b"])
+    spec.elements.legend_style = style
+    fig = plotter.render(df, spec)
+    fig.canvas.draw()
+    leg = fig.axes[0].get_legend()
+    assert leg is not None and leg.get_frame_on() == (style != "plain")
+
+
+def test_legend_settings_override_the_quick_style():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "a": [5.0, 6, 7], "b": [3.0, 4, 2]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["a", "b"])
+    el = spec.elements
+    el.legend_style = "dark"
+    el.legend_border, el.legend_border_width = "#ff0000", 2.0
+    el.legend_fill_transparency = 50
+    el.legend_columns, el.legend_reverse, el.legend_bold = 2, True, True
+    el.legend_title = "Samples"
+    fig = plotter.render(df, spec)
+    leg = fig.axes[0].get_legend()
+    frame = leg.get_frame()
+    assert to_hex(frame.get_edgecolor()) == "#ff0000" and frame.get_linewidth() == 2.0
+    assert to_hex(frame.get_facecolor()) == "#262626" and abs(frame.get_facecolor()[3] - 0.5) < 1e-6
+    texts = leg.get_texts()
+    assert [t.get_text() for t in texts] == ["b", "a"]
+    assert to_hex(texts[0].get_color()) == "#ffffff" and texts[0].get_fontweight() == "bold"
+    assert leg._ncols == 2 and leg.get_title().get_text() == "Samples"  # noqa: SLF001
+    el.legend_title = ""  # no title
+    leg = plotter.render(df, spec).axes[0].get_legend()
+    assert leg.get_title().get_text() == ""

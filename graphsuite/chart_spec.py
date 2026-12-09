@@ -151,6 +151,17 @@ TRENDLINE_KINDS: dict[str, str] = {
 }
 
 LEGEND_POSITIONS: tuple[str, ...] = ("none", "right", "top", "left", "bottom", "best")
+#: Quick styles for the legend: (label, frame, fill, fill transparency %, border,
+#: border width, rounded corners, shadow, text colour or None for the chart's).
+LEGEND_STYLES: dict[str, tuple] = {
+    "plain": ("Plain (no frame)", False, "none", 0, "none", 0.0, False, False, None),
+    "box": ("Box", True, "#ffffff", 0, "#000000", 0.8, False, False, None),
+    "rounded": ("Rounded box", True, "#ffffff", 20, "#bfbfbf", 0.8, True, False, None),
+    "shadow": ("Box with shadow", True, "#ffffff", 0, "#7f7f7f", 0.8, False, True, None),
+    "shaded": ("Shaded", True, "#f2f2f2", 0, "none", 0.0, True, False, None),
+    "outline": ("Thin outline", True, "none", 0, "#7f7f7f", 0.5, False, False, None),
+    "dark": ("Dark", True, "#262626", 0, "none", 0.0, True, False, "#ffffff"),
+}
 DATA_LABEL_POSITIONS: tuple[str, ...] = ("none", "center", "above", "below", "left", "right")
 
 LINE_MODES: tuple[str, ...] = ("automatic", "solid", "none")
@@ -285,6 +296,21 @@ class ChartElements:
     legend: str = "best"  # one of LEGEND_POSITIONS
     legend_font_size: float | None = None
     legend_xy: list[float] | None = None  # dragged legend: its top-left corner (figure fraction)
+    # Legend look (Format Legend): a quick style, then anything set here on top of it
+    legend_style: str = "plain"  # key of LEGEND_STYLES
+    legend_fill: str | None = None  # None -> from the style; "none" -> no fill
+    legend_fill_transparency: float | None = None  # %
+    legend_border: str | None = None  # None -> from the style; "none" -> no border
+    legend_border_width: float | None = None  # pt
+    legend_text_color: str | None = None  # None -> from the style (chart text colour)
+    legend_bold: bool = False
+    legend_italic: bool = False
+    legend_font: str | None = None  # None -> chart font
+    legend_columns: int = 0  # 0 = automatic (one column, a row at top/bottom)
+    legend_reverse: bool = False  # list the series in reverse order
+    legend_title: str | None = None  # None -> the Group by column; "" -> no title
+    legend_marker_length: float | None = None  # sample line length, in font sizes
+    legend_spacing: float | None = None  # gap between entries, in font sizes
     trendline: str = "none"  # default for series without their own trendline
     color_scale: bool = True  # Heatmap colour bar
 
@@ -415,6 +441,7 @@ COLOR_FIELDS = frozenset({
     "title_color", "xlabel_color", "ylabel_color", "background", "plot_background",
     "tick_label_color", "line_color", "color", "marker_fill", "marker_edge", "fill",
     "error_color", "band_color", "ring_color", "ring_fill", "box_fill", "box_line",
+    "legend_fill", "legend_border", "legend_text_color",
 })
 
 
