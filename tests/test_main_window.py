@@ -681,6 +681,7 @@ def test_invert_colors_toggle_in_chart_menu(window):
     assert not w.act_invert.isChecked()
     w.act_invert.trigger()
     assert w.spec.style.inverted and w.act_invert.isChecked()
+    assert w.spec.style.background == "#000000"  # settings swapped with the look
     w.undo()
     assert not w.spec.style.inverted and not w.act_invert.isChecked()
 

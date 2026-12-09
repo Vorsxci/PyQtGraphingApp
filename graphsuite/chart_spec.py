@@ -250,6 +250,9 @@ class StyleOptions:
     dist_points: bool = False  # Box / Violin: show the raw values as dots
     dist_mean: bool = True  # Box / Violin / Raincloud: mark the mean
     inverted: bool = False  # high contrast: black background, white text (greys flipped)
+    # True when Invert Colors also swapped the black/white settings (0.29+), so they
+    # show as set; projects inverted by older versions keep their old look.
+    inverted_settings: bool = False
     background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
     plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)
     figure_width_in: float = 6.4
@@ -395,8 +398,61 @@ class Annotation:
     ring_width: float = 1.4  # its line width (pt)
     ring_color: str | None = None  # None -> the label colour
     ring_fill: str | None = None  # None -> no fill
+    # Box behind a point label or text box, set like a shape (Format › Box)
+    box_fill: str | None = None  # None -> white; "none" -> no fill
+    box_fill_transparency: float | None = None  # %; None -> 8 for point labels, 0 for text boxes
+    box_line: str | None = None  # border; None -> same as the text colour; "none" -> no border
+    box_line_width: float | None = None  # pt; None -> 0.7 (point label) / 0.8 (text box)
+    box_line_dash: str = "solid"  # key of DASH_STYLES
+    box_corners: str | None = None  # "rounded" | "square"; None -> rounded label, square text box
     width: float = 2.0  # pen width (pt)
     alpha: float = 1.0  # < 1 for the highlighter
+
+
+#: Every colour setting in a spec, by field name (StyleOptions, AxisOptions,
+#: SeriesStyle, Annotation). Used by Invert Colors to swap black and white.
+COLOR_FIELDS = frozenset({
+    "title_color", "xlabel_color", "ylabel_color", "background", "plot_background",
+    "tick_label_color", "line_color", "color", "marker_fill", "marker_edge", "fill",
+    "error_color", "band_color", "ring_color", "ring_fill", "box_fill", "box_line",
+})
+
+
+def flip_grey(color: str | None) -> str | None:
+    """Black <-> white (and each grey to its opposite); real colours, None
+    (automatic) and "none" stay as they are."""
+    if not isinstance(color, str) or color.lower() == "none":
+        return color
+    from matplotlib.colors import to_hex, to_rgba
+
+    try:
+        r, g, b, a = to_rgba(color)
+    except ValueError:
+        return color
+    if max(r, g, b) - min(r, g, b) > 0.06:
+        return color
+    return to_hex((1 - r, 1 - g, 1 - b, a), keep_alpha=a < 1)
+
+
+def swap_black_and_white(spec: "ChartSpec") -> None:
+    """Flip every black, white or grey colour setting of ``spec`` in place,
+    so the settings show what the chart shows (Chart › Invert Colors)."""
+    def walk(obj):
+        if isinstance(obj, dict):
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+        elif is_dataclass(obj):
+            for f in fields(obj):
+                v = getattr(obj, f.name)
+                if f.name in COLOR_FIELDS and isinstance(v, str):
+                    setattr(obj, f.name, flip_grey(v))
+                elif isinstance(v, (dict, list)) or is_dataclass(v):
+                    walk(v)
+    walk([spec.style, spec.elements, spec.x_axis, spec.y_axis, spec.y2_axis, spec.series,
+          spec.annotations])
 
 
 @dataclass

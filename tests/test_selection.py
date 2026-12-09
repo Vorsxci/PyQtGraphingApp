@@ -275,3 +275,75 @@ def test_graph_canvas_shows_the_chart_at_its_real_size(window):
     assert abs(w.canvas.width() - w.canvas.height()) <= 2  # the canvas keeps the chart's shape
     assert tuple(w.figure.get_size_inches()) == pytest.approx((5.0, 5.0), abs=0.02)
     w.hide()  # closing a hidden window doesn't ask to save
+
+
+def _ctrl_click(w, xy):
+    MouseEvent("button_press_event", w.canvas, *xy, MouseButton.LEFT, key="control")._process()
+    MouseEvent("button_release_event", w.canvas, *xy, MouseButton.LEFT, key="control")._process()
+    w.canvas.draw()
+
+
+def _visible_labels(pane):
+    from PyQt6.QtWidgets import QCheckBox, QFormLayout, QLabel
+    out = []
+    for sec in pane._sections.values():  # noqa: SLF001
+        if sec.isHidden():
+            continue
+        form = sec.form
+        for row in range(form.rowCount()):
+            if not form.isRowVisible(row):
+                continue
+            lab = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
+            field = form.itemAt(row, QFormLayout.ItemRole.FieldRole) or form.itemAt(
+                row, QFormLayout.ItemRole.SpanningRole)
+            if lab is not None and isinstance(lab.widget(), QLabel):
+                out.append(lab.widget().text())
+            elif field is not None and isinstance(field.widget(), QCheckBox):
+                out.append(field.widget().text())
+    return out
+
+
+def test_ctrl_click_selects_both_axis_titles_and_formats_them_together(window):
+    from PyQt6.QtWidgets import QCheckBox
+    w = window
+    w.spec.style.xlabel, w.spec.style.ylabel = "Time", "Signal"
+    w.render()
+    w.canvas.draw()
+    w.format_dock.show()
+    _event(w, "button_press_event", *center(w.selection.bbox("axis_title_x")))
+    _event(w, "button_release_event", *center(w.selection.bbox("axis_title_x")))
+    _ctrl_click(w, center(w.selection.bbox("axis_title_y")))
+    assert w.selection.all_targets() == ["axis_title_x", "axis_title_y"]
+    pane = w.format_pane
+    assert pane.title.text() == "Format 2 Elements"
+    labels = _visible_labels(pane)
+    assert "Bold" in labels and "Size" in labels and "Color" in labels
+    assert "Text" not in labels  # what each title says stays its own
+    bold = [c for c in pane.findChildren(QCheckBox) if c.text() == "Bold" and c.isVisibleTo(pane)][0]
+    bold.setChecked(True)
+    assert w.spec.style.xlabel_bold and w.spec.style.ylabel_bold
+    w.undo()  # one change, one undo step
+    assert not w.spec.style.xlabel_bold and not w.spec.style.ylabel_bold
+
+    _ctrl_click(w, center(w.selection.bbox("axis_title_y")))  # Ctrl+click again: out
+    assert w.selection.all_targets() == ["axis_title_x"]
+    assert pane.title.text() == "Format Axis Title"
+
+
+def test_ctrl_click_two_point_labels_and_delete_both(window):
+    from graphsuite.chart_spec import Annotation
+    w = window
+    w.spec.annotations += [Annotation(kind="point", x=60, y=74.8, series="S1"),
+                           Annotation(kind="point", x=120, y=86.5, series="S2"),
+                           Annotation(kind="text", x=0.1, y=0.9, coords="figure", text="keep")]
+    w.render()
+    w.canvas.draw()
+    w.format_dock.show()
+    _ctrl_click(w, center(w.selection.bbox("annotation:0")))
+    _ctrl_click(w, center(w.selection.bbox("annotation:1")))
+    assert w.selection.all_targets() == ["annotation:0", "annotation:1"]
+    labels = _visible_labels(w.format_pane)
+    assert "Connector" in labels and "Show circle" in labels
+    assert w.delete_element()
+    assert [a.text for a in w.spec.annotations] == ["keep"]
+    assert w.selection.all_targets() == []

@@ -475,6 +475,13 @@ _ROWS: list[tuple[str, str, str]] = [
     ("Find them", "自動検出", "自动查找"),
     ("Straight baseline", "直線ベースライン", "直线基线"),
     ("Show peak table", "ピーク表を表示", "显示峰表"),
+    ("Same color as text", "文字と同じ色", "与文字同色"),
+    ("Box Fill", "ボックスの塗りつぶし", "框填充"),
+    ("Box Border", "ボックスの枠線", "框边框"),
+    ("Corners", "角", "边角"),
+    ("Rounded", "角丸", "圆角"),
+    ("The selected elements have no options in common.",
+     "選択した要素に共通のオプションはありません。", "所选元素没有共同的选项。"),
 ]
 
 TABLE: dict[str, dict[str, str]] = {
