@@ -49,6 +49,7 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Semi-Log (Log Y)",
         "Semi-Log (Log X)",
         "Stacked Panels (Shared X)",
+        "Peak Fit (Deconvolution)",
     ],
     "Bar/Column": [
         "Clustered Column",
@@ -119,6 +120,7 @@ ERROR_BAR_KINDS: dict[str, str] = {
     "std_error": "Standard Error",
     "percentage": "Percentage",
     "std_dev": "Standard Deviation",
+    "ci95": "95% Confidence Interval",
     "fixed": "Fixed Value",
     "custom": "Custom (from columns)",
 }
@@ -138,6 +140,14 @@ TRENDLINE_KINDS: dict[str, str] = {
     "polynomial": "Polynomial",
     "power": "Power",
     "moving_average": "Moving Average",
+    # Nonlinear least squares (SciPy), Format Data Series › Trendline
+    "gaussian": "Gaussian",
+    "lorentzian": "Lorentzian",
+    "sigmoid": "Sigmoid (4-parameter logistic)",
+    "exp_decay": "Exponential decay with offset",
+    "exp_rise": "Exponential rise to maximum",
+    "michaelis_menten": "Michaelis-Menten",
+    "custom": "Custom equation",
 }
 
 LEGEND_POSITIONS: tuple[str, ...] = ("none", "right", "top", "left", "bottom", "best")
@@ -232,6 +242,10 @@ class StyleOptions:
     bubble_size: float = 28.0  # Bubble: diameter (pt) of the largest bubble
     view_elev: float = 25.0  # 3D charts: camera height (degrees), set by dragging
     view_azim: float = -60.0  # 3D charts: camera direction (degrees)
+    peak_shape: str = "gaussian"  # Peak Fit: gaussian | lorentzian | voigt
+    peak_count: int = 0  # Peak Fit: number of peaks; 0 = find them
+    peak_baseline: bool = True  # Peak Fit: fit a straight baseline under the peaks
+    peak_table: bool = True  # Peak Fit: list centre, height, FWHM and area on the chart
     hist_bins: int | None = None  # Histogram: number of bins; None = automatic
     dist_points: bool = False  # Box / Violin: show the raw values as dots
     dist_mean: bool = True  # Box / Violin / Raincloud: mark the mean
@@ -303,6 +317,8 @@ class SeriesStyle:
     cap: str = "round"
     join: str = "round"
     smooth: bool | None = None  # None -> decided by the chart variant
+    smooth_method: str = "auto"  # key of transforms.SMOOTH_METHODS
+    smooth_amount: float = 1.0  # smoothing spline: how much it smooths (0 = through points)
     # Marker
     marker: str = "automatic"  # one of MARKER_MODES
     marker_shape: str = "circle"
@@ -313,6 +329,8 @@ class SeriesStyle:
     fill: str | None = None  # None -> line colour
     # Per-series extras
     error_column: str | None = None  # used when this series' error type is "custom"
+    error_minus_column: str | None = None  # custom: a different column below (asymmetric)
+    x_error_column: str | None = None  # horizontal error bars from this column
     # This series' own error bars; None = same as the chart (elements.error_*)
     error_kind: str | None = None  # key of ERROR_BAR_KINDS
     error_amount: float | None = None
@@ -337,6 +355,8 @@ class SeriesStyle:
     trend_period: int = 2
     trend_show_equation: bool = False
     trend_show_r2: bool = False
+    trend_equation: str = ""  # Custom equation trendline, e.g. "a*exp(-b*x) + c"
+    trend_confidence: bool = False  # shade the 95% confidence band of the fit
 
 
 ANNOTATION_KINDS: tuple[str, ...] = ("point", "text", "stroke")

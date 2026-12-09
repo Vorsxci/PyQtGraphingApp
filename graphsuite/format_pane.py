@@ -39,6 +39,7 @@ from .chart_spec import (
     ChartSpec,
 )
 from .data_loader import guess_error_column
+from .transforms import SMOOTH_METHODS
 from .widgets import CollapsibleSection, ColorButton
 
 FONTS = ["sans-serif", "serif", "Arial", "Helvetica", "Calibri", "Times New Roman",
@@ -305,6 +306,17 @@ class FormatPane(QWidget):
                             lambda v: setattr(s, "dist_mean", v))
             sec.add_row("", QLabel("Each series is one group; with Group by,\n"
                                    "the first series is split per group."))
+        if self.spec.variant == plotter.PEAK_FIT:
+            from .fitting import PEAK_SHAPES
+            sec = self._section("Peak Fit")
+            self._combo(sec, "Peak shape", PEAK_SHAPES, lambda: s.peak_shape,
+                        lambda v: setattr(s, "peak_shape", v))
+            self._int_spin(sec, "Number of peaks", 0, 12, lambda: s.peak_count,
+                           lambda v: setattr(s, "peak_count", v)).setSpecialValueText("Find them")
+            self._check(sec, "Straight baseline", lambda: s.peak_baseline,
+                        lambda v: setattr(s, "peak_baseline", v))
+            self._check(sec, "Show peak table", lambda: s.peak_table,
+                        lambda v: setattr(s, "peak_table", v))
         if self.spec.variant == "Bubble":
             sec = self._section("Bubbles")
             self._spin(sec, "Largest bubble", 4, 120, 1, lambda: s.bubble_size,
@@ -485,6 +497,11 @@ class FormatPane(QWidget):
         self._combo(sec, "Smoothed line", {"auto": "From chart type", "on": "On", "off": "Off"},
                     lambda: "auto" if st.smooth is None else ("on" if st.smooth else "off"),
                     lambda v: setattr(st, "smooth", None if v == "auto" else v == "on"))
+        self._combo(sec, "Smoothing method", SMOOTH_METHODS, lambda: st.smooth_method,
+                    lambda v: setattr(st, "smooth_method", v))
+        self._spin(sec, "Smoothing amount", 0, 20, 0.25, lambda: st.smooth_amount,
+                   lambda v: setattr(st, "smooth_amount", v), "", 2).setToolTip(
+                       "Smoothing spline only: 0 passes through every point; higher is smoother.")
 
         sec = self._section("Marker", expanded=False)
         self._combo(sec, "Marker", {"automatic": "Automatic", "none": "None", "built-in": "Built-in"},
@@ -518,6 +535,11 @@ class FormatPane(QWidget):
         cols = {"": "(none)"} | {c: c for c in self.columns}
         self._combo(sec, "Custom error column", cols, lambda: st.error_column or "",
                     lambda v: setattr(st, "error_column", v or None))
+        self._combo(sec, "Custom minus column", {"": "(same as above)"} | {c: c for c in self.columns},
+                    lambda: st.error_minus_column or "",
+                    lambda v: setattr(st, "error_minus_column", v or None))
+        self._combo(sec, "X error column", cols, lambda: st.x_error_column or "",
+                    lambda v: setattr(st, "x_error_column", v or None))
         self._combo(sec, "Show as", ERROR_STYLES, lambda: st.error_style,
                     lambda v: setattr(st, "error_style", v))
         sec.add_row("", QLabel("<b>Bars</b>"))
@@ -560,6 +582,12 @@ class FormatPane(QWidget):
                     lambda v: setattr(st, "trend_show_equation", v))
         self._check(sec, "Display R-squared on chart", lambda: st.trend_show_r2,
                     lambda v: setattr(st, "trend_show_r2", v))
+        self._check(sec, "Show 95% confidence band", lambda: st.trend_confidence,
+                    lambda v: setattr(st, "trend_confidence", v))
+        self._text(sec, "Custom equation", lambda: st.trend_equation,
+                   lambda v: setattr(st, "trend_equation", v), "y = a*exp(-b*x) + c")
+        sec.add_row("", QLabel("Custom: x, your parameters (a, b, k…), + − * / ^,\n"
+                               "exp, ln, log10, sqrt, sin, cos, tan, abs."))
 
     def _set_secondary(self, name: str, on: bool) -> None:
         spec = self.spec

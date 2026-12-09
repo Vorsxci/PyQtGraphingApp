@@ -76,6 +76,7 @@ _LINE_VARIANTS = {
     "Log-Log": (True, True, False, False),
     "Semi-Log (Log Y)": (True, True, False, False),
     "Semi-Log (Log X)": (True, True, False, False),
+    "Peak Fit (Deconvolution)": (False, True, False, False),
 }
 
 #: Variants that put one or both axes on a log scale (on top of Format Axis).
@@ -84,6 +85,7 @@ LOG_VARIANTS: dict[str, tuple[bool, bool]] = {
 STEM_VARIANTS = ("Stem (Drop Lines)", "Stem with Markers")
 WATERFALL = "Offset Lines (Waterfall)"
 PANELS = "Stacked Panels (Shared X)"
+PEAK_FIT = "Peak Fit (Deconvolution)"
 #: Charts without ordinary X/Y axes: only their title and legend are decorated.
 FREE_FORM = ("Polar", "Ternary", "3D")
 
@@ -102,7 +104,7 @@ def bubble_size_column(spec: ChartSpec) -> str | None:
 def secondary_series(spec: ChartSpec, names: list[str]) -> list[str]:
     """Series drawn against the right-hand (Y2) axis."""
     if spec.chart_family not in ("Line", "X Y (Scatter)") or spec.variant in (
-            WATERFALL, "Stacked Area", "Bubble", PANELS) or len(names) < 2:
+            WATERFALL, "Stacked Area", "Bubble", PANELS, PEAK_FIT) or len(names) < 2:
         return []
     sec = [n for n in names if n in spec.secondary_y]
     if not sec and spec.variant == "Two Y Axes":
@@ -279,6 +281,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
                 handles = _draw_bubbles(ax, data, spec)
             elif spec.variant == PANELS:
                 handles = _draw_panels(ax, data, spec)
+            elif spec.variant == PEAK_FIT:
+                handles = _draw_peak_fit(ax, data, spec)
             else:
                 handles = _draw_lines(ax, data, spec)
         elif spec.chart_family == "Bar/Column":
@@ -588,7 +592,8 @@ def _draw_lines(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
         ok = np.isfinite(y)
         if look.line:
             if look.smooth:
-                xs, ys = smooth_curve(x, y)
+                xs, ys = smooth_curve(x, y, method=look.style.smooth_method,
+                                      amount=look.style.smooth_amount)
             else:
                 xs, ys = x[ok], y[ok]
             target.plot(xs, ys, gid=gid, transform=trans,
@@ -757,7 +762,8 @@ def _draw_panels(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
         ok = np.isfinite(y)
         gid = f"series:{name}"
         if look.line:
-            xs, ys = smooth_curve(x, y) if look.smooth else (x[ok], y[ok])
+            xs, ys = (smooth_curve(x, y, method=look.style.smooth_method,
+                                   amount=look.style.smooth_amount) if look.smooth else (x[ok], y[ok]))
             p.plot(xs, ys, gid=gid, **look.line_kw())
         if look.marker:
             p.plot(x, y, linestyle="none", gid=gid, **look.marker_kw())
@@ -1102,6 +1108,75 @@ def _draw_3d(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
     return handles
 
 
+# -- Peak fit (deconvolution) --------------------------------------------------------------
+
+_PEAK_CACHE: dict = {}
+
+
+def peak_fit(x: np.ndarray, y: np.ndarray, spec: ChartSpec):
+    """Fitted peaks of one series (cached: fitting takes a moment and the chart
+    is redrawn on every formatting change)."""
+    from . import fitting
+    s = spec.style
+    key = (x.tobytes(), y.tobytes(), s.peak_shape, s.peak_count, s.peak_baseline)
+    if key not in _PEAK_CACHE:
+        if len(_PEAK_CACHE) > 32:
+            _PEAK_CACHE.clear()
+        shape = s.peak_shape if s.peak_shape in fitting.PEAK_SHAPES else "gaussian"
+        _PEAK_CACHE[key] = fitting.fit_peaks(x, y, shape, s.peak_count, s.peak_baseline)
+    return _PEAK_CACHE[key]
+
+
+def _draw_peak_fit(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """Raw points, each fitted peak shaded, the summed envelope and the baseline."""
+    x = _x_positions(data).astype(float)
+    shown = _visible_series(data, spec)
+    handles, rows = [], []
+    colors = palette_colors(spec.style.palette)
+    for k, (i, name) in enumerate(shown):
+        look = _Look(spec, name, i)
+        y = data.values[name].to_numpy(dtype=float)
+        gid = f"series:{name}"
+        ax.plot(x, y, linestyle="none", marker=look.marker or "o",
+                markersize=max(2.0, look.marker_size * 0.6), markerfacecolor="none",
+                markeredgecolor=look.marker_edge, alpha=look.alpha, gid=gid, zorder=3)
+        ax.figure._pgs_series_trans[name] = ax.transData
+        handles.append(Line2D([], [], linestyle="none", marker="o", markerfacecolor="none",
+                              markeredgecolor=look.marker_edge, label=look.label))
+        fit = peak_fit(x, y, spec)
+        if fit is None:
+            continue
+        for j, p in enumerate(fit.peaks):
+            c = colors[(j + 1) % len(colors)] if len(shown) == 1 else look.color
+            ax.fill_between(fit.x, fit.baseline, p.y, color=c, alpha=0.25, linewidth=0.8,
+                            edgecolor=c, gid=f"trendline:{name}", zorder=1.5)
+            rows.append((look.label if len(shown) > 1 else "", j + 1, p))
+        ax.plot(fit.x, fit.envelope, color=look.color, linewidth=look.width, gid=f"trendline:{name}",
+                zorder=2.5)
+        if spec.style.peak_baseline:
+            ax.plot(fit.x, fit.baseline, color="#888888", linewidth=0.8, linestyle="--",
+                    gid=f"trendline:{name}", zorder=1.4)
+        handles.append(Line2D([], [], color=look.color, linewidth=look.width,
+                              label=f"{look.label} fit" + (f" (R² = {fit.r2:.4f})" if fit.r2 else "")))
+    if spec.style.peak_table and rows:
+        cols = ("Peak", "Centre", "Height", "FWHM", "Area")
+        body = [((s_ + " ") if s_ else "") + str(n) for s_, n, _ in rows]
+        w0 = max(len(cols[0]), *(len(b) for b in body)) + 2
+        lines = ["".join([cols[0].ljust(w0)] + [c.ljust(10) for c in cols[1:]]).rstrip()]
+        lines += ["".join([b.ljust(w0)] + [f"{v:<10.4g}" for v in (p.center, p.height, p.fwhm, p.area)])
+                  .rstrip() for b, (_, _, p) in zip(body, rows)]
+        # room above the data so the table does not sit on the tallest peak
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, hi + (hi - lo) * 0.075 * (len(lines) + 1))
+        ax.text(0.98, 0.98, "\n".join(lines), transform=ax.transAxes, ha="right", va="top",
+                multialignment="left",
+                fontsize=spec.style.font_size * 0.7, family="monospace", gid="peak_table",
+                bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#cccccc", alpha=0.9),
+                zorder=7)
+    _category_ticks(ax, data)
+    return handles
+
+
 def _baseline(y: np.ndarray, log: bool) -> float:
     """Where areas and stems start: 0, or the smallest positive value on a log axis."""
     if log:
@@ -1299,6 +1374,7 @@ def _draw_heatmap(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
 
 def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarray,
                  look: _Look, spec: ChartSpec) -> None:
+    _draw_x_errors(ax, data, name, x, y, look, spec)
     if data.errors_plus is None or name not in data.errors_plus:
         return
     st = spec.series.get(name)
@@ -1339,6 +1415,25 @@ def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarr
             cap.set_markeredgewidth(0.5)
 
 
+def _draw_x_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarray,
+                   look: _Look, spec: ChartSpec) -> None:
+    """Horizontal error bars from the series' X error column."""
+    xe = getattr(data, "x_errors", None)
+    st = look.style
+    if xe is None or name not in xe or not st.error_bars_visible:
+        return
+    e = xe[name].to_numpy(dtype=float)
+    if not np.isfinite(e).any() or not data.x_is_numeric:
+        return
+    width = st.error_width or max(0.6, look.width * 0.5)
+    color = st.error_color or look.color
+    alpha = look.alpha * (1.0 - min(max(st.error_transparency, 0.0), 1.0))
+    size = st.error_cap_size if spec.elements.error_cap and st.error_end != "none" else 0
+    eb = ax.errorbar(x, y, xerr=np.nan_to_num(e), fmt="none", ecolor=color, alpha=alpha,
+                     elinewidth=width, capsize=size, capthick=width)
+    _tag(eb, f"errorbars:{name}")
+
+
 def _draw_error_band(ax: Axes, x: np.ndarray, y: np.ndarray, minus: np.ndarray,
                      plus: np.ndarray, look: _Look, gid: str) -> None:
     """A shaded band from y - error to y + error: the line widens where the
@@ -1376,9 +1471,18 @@ def _draw_trendline(ax: Axes, x: np.ndarray, y: np.ndarray, name: str, look: _Lo
     kind = st.trendline if st.trendline is not None else spec.elements.trendline
     if not kind or kind == "none":
         return
-    tl = fit_trendline(x, y, kind, order=st.trend_order, period=st.trend_period)
+    try:
+        tl = fit_trendline(x, y, kind, order=st.trend_order, period=st.trend_period,
+                           confidence=st.trend_confidence, expr=st.trend_equation)
+    except ValueError as exc:  # a custom equation that can't be read
+        ax.text(0.02, 0.02, f"{look.label}: {exc}", transform=ax.transAxes, fontsize=8,
+                color="#b00020", gid=f"trendline:{name}")
+        return
     if tl is None:
         return
+    if tl.lower is not None:
+        ax.fill_between(tl.x, tl.lower, tl.upper, color=look.color, alpha=0.15, linewidth=0,
+                        gid=f"trendline:{name}")
     ax.plot(tl.x, tl.y, color=look.color, linewidth=max(0.8, look.width * 0.7),
             linestyle=(0, (4, 2)), alpha=0.9, gid=f"trendline:{name}")
     text = []
@@ -1388,9 +1492,11 @@ def _draw_trendline(ax: Axes, x: np.ndarray, y: np.ndarray, name: str, look: _Lo
         text.append(f"R² = {tl.r2:.4f}")
     if text:
         # Stack equation boxes in the plot's top-right corner, one per series.
-        n = sum(1 for t in ax.texts if t.get_gid() == "trend_eq")
+        lines_above = sum(t.get_text().count("\n") + 1 for t in ax.texts
+                          if t.get_gid() == "trend_eq")
         ax.annotate("\n".join(text), xy=(0.98, 0.98), xycoords="axes fraction",
-                    xytext=(0, -n * spec.style.font_size * 2.4), textcoords="offset points",
+                    xytext=(0, -lines_above * spec.style.font_size * 1.25 - 4 * (lines_above > 0)),
+                    textcoords="offset points",
                     ha="right", va="top", color=look.color,
                     fontsize=spec.style.font_size * 0.8, gid="trend_eq",
                     bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none", alpha=0.8))

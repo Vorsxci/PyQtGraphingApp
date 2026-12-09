@@ -201,13 +201,29 @@ Sample files in `examples/`:
 **Secondary (right) Y axis**: in any Line or X Y chart, *Format Data Series › Plot series on › Secondary axis* (as in Excel), e.g. TGA weight % on the left and DTG on the right. The right axis and its title have their own Format pane entries. *Two Y Axes* puts the last series there by default.
 
 Chart elements: axes, axis titles, chart title, data labels, error bars
-(standard error, percentage, standard deviation, fixed value, custom columns;
-both/plus/minus, with or without caps), major/minor gridlines, legend
+(standard error, percentage, standard deviation, 95% confidence interval
+(t-based, uses each point's replicates), fixed value, custom columns with an
+optional separate minus column for asymmetric errors, and X error bars from a
+column; both/plus/minus, with or without caps), major/minor gridlines, legend
 (right/top/left/bottom/inside), trendlines (linear, exponential, logarithmic,
 polynomial, power, moving average; optional equation and R²).
 
-Planned next: curve fitting with confidence bands, peak deconvolution, multi-CSV merge,
-rolling statistics and outlier detection (z-score / IQR).
+**Curve fitting** (SciPy, *Format Data Series › Trendline*): besides Excel's kinds,
+Gaussian, Lorentzian, Sigmoid (4-parameter logistic), exponential decay with offset,
+exponential rise to maximum, Michaelis-Menten, and a **custom equation** such as
+`y = a*exp(-b*x) + c` (any parameter names; `exp ln log10 sqrt sin cos tan abs`).
+Fitted parameters and R² go in the equation box, and
+*Show 95% confidence band* shades the band around any trendline.
+
+**Peak Fit (Deconvolution)** (*X Y* family): splits overlapping peaks into Gaussian,
+Lorentzian or Voigt components on a straight baseline. Leave *Number of peaks* on
+*Find them* to let the app choose the count, or set it. Each component is shaded,
+the envelope drawn on top, and a table lists centre, height, FWHM and area.
+
+**Smoothing methods** (*Format Data Series › Line*): Automatic (like Excel), cubic,
+Akima, monotone PCHIP (no overshoot) and a smoothing B-spline with an amount.
+
+Planned next: multi-CSV merge, rolling statistics and outlier detection (z-score / IQR).
 
 ## Architecture
 
