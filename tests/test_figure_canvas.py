@@ -255,3 +255,22 @@ def test_flipped_graph_exports_to_svg(window, tmp_path):
     item.flip_h = True
     f.export(tmp_path / "flip.svg", dpi=72)
     assert "scale(-1 1)" in (tmp_path / "flip.svg").read_text()
+
+
+def test_added_graph_looks_like_the_graph_sheet(window):
+    w, f = window, window.figure_tab
+    s = w.spec.style
+    f.set_page_size(400, 300)  # room for the whole graph: added at its own size
+    item = f.add_graph(w.graphs[0].uid)
+    assert item.scale == 1.0
+    assert abs(item.w - s.figure_width_in * 72) < 0.5 and abs(item.h - s.figure_height_in * 72) < 0.5
+    f.set_page_size(89, 70)  # a small page: the next one is scaled down whole
+    small = f.add_graph(w.graphs[0].uid)
+    assert small.scale < 1.0
+    assert abs(small.w / small.h - s.figure_width_in / s.figure_height_in) < 0.01
+    assert item_roundtrip(small)
+
+
+def item_roundtrip(item):
+    from graphsuite.figure_canvas import item_from_dict
+    return abs(item_from_dict(item.to_dict()).scale - item.scale) < 1e-3

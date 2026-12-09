@@ -125,6 +125,8 @@ class FormatPane(QWidget):
             target, section = "series:" + target.split(":", 1)[1], "Error Bars"
         elif target.startswith("trendline:"):
             target, section = "series:" + target.split(":", 1)[1], "Trendline"
+        elif target.startswith("annotation:") and target.endswith(":ring"):
+            target, section = target.rsplit(":", 1)[0], "Circle"
         idx = self.target_combo.findData(target)
         if idx < 0:
             idx = 0
@@ -170,7 +172,7 @@ class FormatPane(QWidget):
             self._build_series(target.split(":", 1)[1])
         elif target.startswith("annotation:"):
             self.title.setText("Format Annotation")
-            self._build_annotation(int(target.split(":", 1)[1]))
+            self._build_annotation(int(target.split(":")[1]))
         self._lay.addStretch(1)
         if self._open_section and self._open_section in self._sections:
             for name, sec in self._sections.items():
@@ -282,7 +284,7 @@ class FormatPane(QWidget):
                    lambda v: setattr(s, "marker_size", v), " pt")
         self._spin(sec, "Bar width", 0.1, 1.0, 0.05, lambda: s.bar_width,
                    lambda v: setattr(s, "bar_width", v))
-        sec = self._section("Size (export)", expanded=False)
+        sec = self._section("Chart Size", expanded=False)
         self._spin(sec, "Width", 1, 20, 0.1, lambda: s.figure_width_in,
                    lambda v: setattr(s, "figure_width_in", v), " in")
         self._spin(sec, "Height", 1, 20, 0.1, lambda: s.figure_height_in,
@@ -448,6 +450,19 @@ class FormatPane(QWidget):
                 from .chart_spec import CONNECTORS
                 self._combo(sec, "Connector", CONNECTORS, lambda: a.connector,
                             lambda v: setattr(a, "connector", v))
+                ring = self._section("Circle")
+                self._check(ring, "Show circle", lambda: a.ring, lambda v: setattr(a, "ring", v))
+                self._spin(ring, "Size", 0, 72, 0.5, lambda: a.ring_size or 0,
+                           lambda v: setattr(a, "ring_size", v or None), " pt", 1).setSpecialValueText(
+                               f"Auto ({fs * 0.7:g} pt)")
+                self._spin(ring, "Line width", 0.25, 12, 0.25, lambda: a.ring_width,
+                           lambda v: setattr(a, "ring_width", v), " pt", 2)
+                self._color(ring, "Line color", lambda: a.ring_color,
+                            lambda c: setattr(a, "ring_color", c))
+                self._color(ring, "Fill", lambda: a.ring_fill or "none",
+                            lambda c: setattr(a, "ring_fill", None if c in (None, "none") else c),
+                            allow_auto=False, allow_none=True)
+                sec = ring
         else:
             sec = self._section("Pen")
             self._color(sec, "Color", lambda: a.color, lambda c: setattr(a, "color", c or "#000000"),

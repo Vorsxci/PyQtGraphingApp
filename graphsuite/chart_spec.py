@@ -259,6 +259,11 @@ class Annotation:
     dx: float | None = None  # point label: box top-left, in points from the point; None = default
     dy: float | None = None
     connector: str = "line"  # point label -> point: "none" | "line" | "arrow" | "triangle"
+    ring: bool = True  # point label: circle on the point
+    ring_size: float | None = None  # its diameter (pt); None -> 0.7 x chart font size
+    ring_width: float = 1.4  # its line width (pt)
+    ring_color: str | None = None  # None -> the label colour
+    ring_fill: str | None = None  # None -> no fill
     width: float = 2.0  # pen width (pt)
     alpha: float = 1.0  # < 1 for the highlighter
 

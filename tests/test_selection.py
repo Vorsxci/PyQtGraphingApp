@@ -196,3 +196,82 @@ def test_fit_to_figure_button(window):
         assert box.y0 >= fig.y0 - 1 and box.y1 <= fig.y1 + 1
     plot = w.figure.axes[0].get_window_extent(w.figure.canvas.get_renderer())
     assert not plot.overlaps(w.selection.bbox("title"))  # room was made for the title
+
+
+def _point_label(w, dy=60.0):
+    from graphsuite.chart_spec import Annotation
+    df = w.registry.get(w.dataset_combo.currentText())
+    col = w.spec.y[0]
+    i = df[col].idxmax()
+    w.spec.annotations.append(Annotation(kind="point", x=float(df[w.spec.x][i]), y=float(df[col][i]),
+                                         series=col, dx=20, dy=dy, connector="arrow"))
+    w.render()
+    w.canvas.draw()
+    return len(w.spec.annotations) - 1
+
+
+def test_point_labels_stay_inside_the_chart_and_exports(window):
+    import io
+
+    from PIL import Image
+
+    from graphsuite import plotter
+    w = window
+    i = _point_label(w, dy=80)
+    box = w.selection.bbox(f"annotation:{i}")
+    fig = w.figure.bbox
+    assert box.y1 <= fig.y1 and box.x1 <= fig.x1  # the plot made room for it
+    # the copied/exported picture includes the whole label
+    df = w.registry.get(w.dataset_combo.currentText())
+    buf = io.BytesIO()
+    out = plotter.export(df, w.spec, buf, dpi=100, fmt="png")
+    r = out._get_renderer()
+    labels = plotter.label_artists(out)
+    assert labels
+    tight = out.get_tightbbox(r, bbox_extra_artists=labels)
+    lab = plotter.mtransforms.Bbox.union([a.get_window_extent(r) for a in labels])
+    width, height = Image.open(io.BytesIO(buf.getvalue())).size
+    assert height >= tight.height * 100 / 72 - 2  # nothing of the label was cropped
+    assert lab.y1 <= out.bbox.y1 + 1
+
+
+def test_point_circle_is_an_editable_shape(window):
+    w = window
+    i = _point_label(w)
+    ring = f"annotation:{i}:ring"
+    box = w.selection.bbox(ring)
+    assert box is not None
+    from graphsuite import plotter
+    assert plotter.hit_test(w.figure, *center(box)) == ring
+    _event(w, "button_press_event", *center(box))
+    _event(w, "button_release_event", *center(box))
+    assert w.selection.target == ring and len(overlay(w)) == 9
+    assert not w.selection.movable(ring) and w.selection.resizable(ring)
+    hx, hy = w.selection._handle_points(box, 2)["tr"]
+    drag(w, (hx, hy), (hx + 20, hy + 20))
+    a = w.spec.annotations[i]
+    assert a.ring_size and a.ring_size > w.spec.style.font_size * 0.7
+    bigger = w.selection.bbox(ring)
+    assert abs(center(bigger)[0] - center(box)[0]) < 2  # grows around the point
+    assert w.selection.has_custom_layout(ring)
+    w.selection.reset_layout(ring)
+    assert a.ring_size is None
+    menu = w.graph_context_menu(ring)
+    assert any(act.text() == "Circle Line Width" for act in menu.actions())
+    w._selected_target = ring
+    assert w.delete_element(ring)
+    assert a in w.spec.annotations and a.ring is False  # only the circle goes
+
+
+def test_graph_canvas_shows_the_chart_at_its_real_size(window):
+    w = window
+    w.show()
+    QApplication.processEvents()
+    s = w.spec.style
+    assert tuple(w.figure.get_size_inches()) == pytest.approx((s.figure_width_in, s.figure_height_in), abs=0.02)
+    s.figure_width_in, s.figure_height_in = 5.0, 5.0
+    w.render()
+    QApplication.processEvents()
+    assert abs(w.canvas.width() - w.canvas.height()) <= 2  # the canvas keeps the chart's shape
+    assert tuple(w.figure.get_size_inches()) == pytest.approx((5.0, 5.0), abs=0.02)
+    w.hide()  # closing a hidden window doesn't ask to save

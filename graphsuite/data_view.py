@@ -357,6 +357,7 @@ class DataTab(QWidget):
 
     dataEdited = pyqtSignal(str)  # dataset key whose values or columns changed
     datasetAdded = pyqtSignal(str)
+    datasetRemoved = pyqtSignal(str)
     columnRenamed = pyqtSignal(str, str, str)  # key, old, new
     undoChanged = pyqtSignal()
     status = pyqtSignal(str)
@@ -379,6 +380,8 @@ class DataTab(QWidget):
         for text, icon_name, tip, slot in (
                 ("New Table", "table_add", "Start an empty table to type or paste data into",
                  lambda: self.new_table()),
+                ("Delete Table", "table_dismiss", "Delete the table shown here from the project",
+                 lambda: self.delete_table()),
                 ("Add Function…", "math_formula",
                  "Average, Stdev, SEM, Min, Max, Count… of a range, into the selected cell",
                  lambda: self.add_function()),
@@ -871,6 +874,30 @@ class DataTab(QWidget):
         self.refresh(key)
         self.datasetAdded.emit(key)
         return key
+
+    def delete_table(self, key: str | None = None, confirm: bool = True) -> bool:
+        """Remove a table from the project (the CSV file on disk is never touched).
+        Graphs that used it stay, showing that their data is missing."""
+        key = key or self.combo.currentText()
+        if key not in self.registry:
+            return False
+        if confirm:
+            from PyQt6.QtWidgets import QMessageBox
+            answer = QMessageBox.question(
+                self, "Delete Table",
+                f'Delete the table "{key}" from this project?\n\n'
+                "The CSV file on disk is not changed. Graphs that use this table will "
+                "be empty until you open its data again. This can't be undone.")
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        self.registry.remove(key)
+        self._undo = [u for u in self._undo if u[0] != key]
+        self._redo = [u for u in self._redo if u[0] != key]
+        self.undoChanged.emit()
+        self.refresh()
+        self.datasetRemoved.emit(key)
+        self.status.emit(f'Deleted table "{key}"')
+        return True
 
     # ------------------------------------------------------------------
     # Menus

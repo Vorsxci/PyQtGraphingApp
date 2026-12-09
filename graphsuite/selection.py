@@ -39,6 +39,11 @@ _CURSORS = {"tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.SizeFDiag
             "l": Qt.CursorShape.SizeHorCursor, "r": Qt.CursorShape.SizeHorCursor}
 
 
+def is_ring(target: str | None) -> bool:
+    """``annotation:<i>:ring``: the circle on a point label's point."""
+    return bool(target) and target.startswith("annotation:") and target.endswith(":ring")
+
+
 class SelectionController:
     def __init__(self, window: MainWindow) -> None:
         self.w = window
@@ -80,11 +85,13 @@ class SelectionController:
         return ax.transData if a.coords == "data" else self.fig.transFigure
 
     def movable(self, target: str | None) -> bool:
-        if not target:
+        if not target or is_ring(target):  # a point's circle stays on its point
             return False
         return target in MOVABLE or self._annotation(target) is not None
 
-    resizable = movable  # everything that moves can also be resized
+    def resizable(self, target: str | None) -> bool:
+        """Everything that moves can also be resized, and so can a point's circle."""
+        return self.movable(target) or (is_ring(target) and self._annotation(target) is not None)
 
     # -- geometry -----------------------------------------------------------
 
@@ -121,6 +128,9 @@ class SelectionController:
         ax = self._ax()
         r = self._renderer()
         px = self.fig.dpi / 72.0
+        if is_ring(target):
+            boxes = [ln.get_window_extent(r) for ln in ax.lines if ln.get_gid() == target]
+            return boxes[0] if boxes else None
         if a.kind == "point":
             _text, _size, dx, dy, w, h = plotter.point_label_box(a, self.spec, self.w.last_data)
             x, y = self._trans(a).transform((a.x, a.y))
@@ -262,6 +272,12 @@ class SelectionController:
             y1 = max(y1 + dy, y0 + minimum)
         if "b" in zone:
             y0 = min(y0 + dy, y1 - minimum)
+        if is_ring(self.target):  # a circle grows from its centre and stays round
+            side = max(x1 - x0 if "l" in zone or "r" in zone else 0,
+                       y1 - y0 if "t" in zone or "b" in zone else 0, minimum)
+            cx, cy = (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2
+            return mtransforms.Bbox.from_extents(cx - side / 2, cy - side / 2,
+                                                 cx + side / 2, cy + side / 2)
         return mtransforms.Bbox.from_extents(x0, y0, x1, y1)
 
     def _on_move(self, event) -> None:
@@ -338,6 +354,10 @@ class SelectionController:
         if a is None:
             return False
         trans = self._trans(a)
+        if is_ring(target):
+            # the marker's box includes its line: the circle's size is what is inside
+            a.ring_size = round(max(1.0, max(new.width, new.height) * pt - a.ring_width), 1)
+            return True
         if a.kind == "point":
             px, py = trans.transform((a.x, a.y))
             a.dx, a.dy = (new.x0 - px) * pt, (new.y1 - py) * pt
@@ -389,7 +409,8 @@ class SelectionController:
             or (target == "axis_title_y" and (s.ylabel_xy or s.ylabel_size))
             or (target == "legend" and (el.legend_xy or el.legend_font_size))
             or (target == "plot_area" and s.plot_rect)
-            or (a is not None and a.kind == "point" and (a.dx is not None or a.box_width or a.box_height)))
+            or (a is not None and is_ring(target) and a.ring_size is not None)
+            or (a is not None and not is_ring(target) and a.kind == "point" and (a.dx is not None or a.box_width or a.box_height)))
 
     def fit_to_figure(self) -> None:
         """Fit the chart back inside the figure ("Fit to Figure").
@@ -434,6 +455,10 @@ class SelectionController:
             el.legend_xy, el.legend_font_size = None, None
         elif target == "plot_area":
             s.plot_rect = None
+        elif is_ring(target):
+            a = self._annotation(target)
+            if a is not None:
+                a.ring_size = None
         else:
             a = self._annotation(target)
             if a is not None and a.kind == "point":

@@ -193,3 +193,16 @@ def test_one_per_row_and_range_errors(window):
     inside = FunctionDialog(list(map(str, df.columns)), tab.numeric_columns(), len(df), "S1", 2, "B1:B6")
     inside._accept()
     assert "inside the range" in inside.msg.text()
+
+
+def test_delete_table_button(window):
+    w, tab = window, window.data_tab
+    key = tab.new_table()
+    assert key in w.registry and w.dataset_combo.findText(key) >= 0
+    assert any(a.text() == "Delete Table" for a in tab.toolbar.actions())
+    assert tab.delete_table(key, confirm=False)
+    assert key not in w.registry
+    assert w.dataset_combo.findText(key) < 0 and tab.combo.findText(key) < 0
+    # deleting the table the graph shows leaves an empty graph, not an error
+    assert tab.delete_table("replicate_timecourse", confirm=False)
+    assert w.registry.keys() == [] and not w.figure.axes

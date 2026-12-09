@@ -130,7 +130,8 @@ def export(df: pd.DataFrame, spec: ChartSpec, path, dpi: int | None = None,
             face = "white"
     with publication_style(spec.style):
         # "No fill" backgrounds stay transparent in PNG/SVG/PDF.
-        fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=face,
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", bbox_extra_artists=label_artists(fig),
+                    facecolor=face,
                     edgecolor="none", format=fmt if fmt != "jpg" else "jpeg", **kwargs)
     return fig
 
@@ -220,7 +221,52 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             ax.set_position(spec.style.plot_rect)  # the plot area was dragged/resized
         else:
             make_room_for_moved_titles(fig, ax)
+            keep_labels_inside(fig, ax)
     return data
+
+
+def label_artists(fig: Figure) -> list:
+    """Point labels, their rings and connectors, and text boxes: what the
+    layout ignores but an export must still show in full."""
+    out = []
+    for ax in fig.axes:
+        for artist in (*ax.texts, *ax.lines, *ax.patches, *ax.artists):
+            gid = artist.get_gid() or ""
+            if gid.startswith("annotation:") and artist.get_visible():
+                a_kind = getattr(artist, "_pgs_kind", "")
+                if a_kind != "stroke":
+                    out.append(artist)
+    return out
+
+
+def keep_labels_inside(fig: Figure, ax: Axes, gap_pt: float = 3.0) -> None:
+    """Shrink the plot area so point labels and text boxes that stick out of
+    the chart fit inside it, so a copy, an export or the Figure sheet never
+    cuts them off. Labels move with their points, hence the few passes."""
+    arts = label_artists(fig)
+    if not arts:
+        return
+    renderer = fig.canvas.get_renderer() if hasattr(fig.canvas, "get_renderer") else fig._get_renderer()  # noqa: SLF001
+    gap = gap_pt * fig.dpi / 72.0
+    page = fig.bbox
+    for _ in range(5):
+        try:
+            box = mtransforms.Bbox.union([a.get_window_extent(renderer) for a in arts])
+        except Exception:  # noqa: BLE001 - an artist that can't report its extent
+            return
+        left = max(0.0, page.x0 + gap - box.x0)
+        right = max(0.0, box.x1 - (page.x1 - gap))
+        bottom = max(0.0, page.y0 + gap - box.y0)
+        top = max(0.0, box.y1 - (page.y1 - gap))
+        if max(left, right, bottom, top) < 0.5:
+            return
+        pos = ax.get_position()
+        fw, fh = page.width, page.height
+        x0, x1 = pos.x0 + left / fw, pos.x1 - right / fw
+        y0, y1 = pos.y0 + bottom / fh, pos.y1 - top / fh
+        if x1 - x0 < 0.15 or y1 - y0 < 0.15:
+            return  # a label far off the chart: don't squash the plot to nothing
+        ax.set_position(mtransforms.Bbox.from_extents(x0, y0, x1, y1))
 
 
 def make_room_for_moved_titles(fig: Figure, ax: Axes, gap_pt: float = 4.0) -> None:
@@ -740,10 +786,11 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
         trans = ax.transData if a.coords == "data" else fig.transFigure
         if a.kind == "stroke" and len(a.points) >= 1:
             pts = np.asarray(a.points, dtype=float)
-            ax.plot(pts[:, 0], pts[:, 1], transform=trans, color=a.color or "#000000",
-                    linewidth=a.width, alpha=a.alpha, solid_capstyle="round",
-                    solid_joinstyle="round", clip_on=False, gid=gid, zorder=5,
-                    in_layout=False)  # a stray pen stroke must not squash the chart
+            (pen,) = ax.plot(pts[:, 0], pts[:, 1], transform=trans, color=a.color or "#000000",
+                             linewidth=a.width, alpha=a.alpha, solid_capstyle="round",
+                             solid_joinstyle="round", clip_on=False, gid=gid, zorder=5,
+                             in_layout=False)  # a stray pen stroke must not squash the chart
+            pen._pgs_kind = "stroke"  # drawings may run off the chart; labels may not
         elif a.kind == "point":
             _draw_point_label(fig, ax, trans, a, gid, data, spec)
         elif a.kind == "text" and a.text:
@@ -806,9 +853,12 @@ def _draw_point_label(fig: Figure, ax: Axes, trans, a, gid: str, data: PlotData,
 
     fs = spec.style.font_size
     color = a.color or series_color(spec, a.series, data)
-    ax.plot([a.x], [a.y], transform=trans, marker="o", markersize=fs * 0.7,
-            markerfacecolor="none", markeredgecolor=color, markeredgewidth=1.4,
-            linestyle="none", clip_on=False, gid=gid, zorder=6)
+    ring = a.ring_size if a.ring_size is not None else fs * 0.7
+    if a.ring and ring > 0:
+        ax.plot([a.x], [a.y], transform=trans, marker="o", markersize=ring,
+                markerfacecolor=a.ring_fill or "none", markeredgecolor=a.ring_color or color,
+                markeredgewidth=a.ring_width, linestyle="none", clip_on=False,
+                gid=gid + ":ring", zorder=6)
     text, size, dx, dy, w, h = point_label_box(a, spec, data)
     at_point = fig.dpi_scale_trans + mtransforms.ScaledTranslation(a.x, a.y, trans)
     box = FancyBboxPatch((dx / 72, (dy - h) / 72), w / 72, h / 72,
@@ -830,7 +880,8 @@ def _draw_point_label(fig: Figure, ax: Axes, trans, a, gid: str, data: PlotData,
     style = {"line": "-", "arrow": "-|>,head_length=0.5,head_width=0.25",
              "triangle": "wedge,tail_width=1.6,shrink_factor=0.5"}.get(a.connector, "-")
     kw = dict(arrowstyle=style, posA=(cx, cy), posB=(0, 0), transform=at_point, patchA=box,
-              shrinkA=0, shrinkB=fs * 0.4, mutation_scale=size * 1.2, color=color,
+              shrinkA=0,
+              shrinkB=(ring / 2 + a.ring_width / 2 + 1.5) if a.ring and ring > 0 else 2.0, mutation_scale=size * 1.2, color=color,
               lw=0.8, clip_on=False, zorder=6.05, gid=gid, in_layout=False)
     if a.connector == "triangle":
         kw.update(fc="white", ec=color, shrinkB=0)
