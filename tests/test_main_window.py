@@ -495,10 +495,14 @@ def test_toolbars_follow_the_sheet(window):
     w = window
     w.show()
     try:
-        for sheet, tb in w.sheet_toolbars.items():
+        def bars(v):
+            return v if isinstance(v, tuple) else (v,)
+
+        for sheet, tbs in w.sheet_toolbars.items():
             w.sheets.setCurrentIndex(sheet)
-            assert tb.isVisible()
-            assert all(not other.isVisible() for s2, other in w.sheet_toolbars.items() if s2 != sheet)
+            assert all(tb.isVisible() for tb in bars(tbs))
+            assert all(not other.isVisible() for s2, o in w.sheet_toolbars.items() if s2 != sheet
+                       for other in bars(o))
             assert w.act_open.isVisible() and w.act_undo.isVisible()  # shared toolbar stays
     finally:
         w.hide()
@@ -577,3 +581,68 @@ def test_copy_keeps_no_fill_transparent(window):
     assert md.hasFormat("image/png") and WINDOWS_PNG_MIME in md.formats()
     im = Image.open(io.BytesIO(bytes(md.data("image/png"))))
     assert im.mode == "RGBA" and im.getpixel((1, 1))[3] == 0
+
+
+def test_excel_style_color_picker(window):
+    from graphsuite.widgets import OFFICE_THEME, ColorButton, ColorPalette, _Swatch, theme_shades
+
+    picker = ColorPalette(True, True, "#0072B2")
+    swatches = picker.findChildren(_Swatch)
+    assert len(swatches) >= 10 * 6 + 10 + 10  # theme + 5 shade rows, standard, chart colours
+    assert [c for c, _ in theme_shades("#4472C4")][0] == "#dae3f3"  # Blue, Lighter 80%
+    assert len(theme_shades(OFFICE_THEME[0][0])) == 5
+    got = []
+    button = ColorButton("#000000")
+    button.colorChanged.connect(got.append)
+    button._fill_menu()
+    button._picked("#ff0000")
+    assert got == ["#ff0000"] and button.color() == "#ff0000"
+    button._picked("none")
+    assert got[-1] == "none"
+    from graphsuite import widgets
+    assert widgets._RECENT[0] == "#ff0000"  # Recent Colors remembers it
+
+
+def test_axis_title_has_its_own_format_pane(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.open_format("axis_title_y")
+    pane = w.format_pane
+    assert pane.current_target() == "axis_title_y"
+    assert {"Title Options", "Text"} <= set(pane._sections)
+
+
+def test_font_toolbar_edits_the_selected_text(window):
+    from graphsuite.text_toolbar import step_size
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.style.title = "Growth"
+    w.render()
+    bar = w.text_bar
+    w.selection.set_target("axis_title_y")
+    assert bar.font_box.isEnabled() and bar.act_bold.isEnabled()
+    assert not bar.align_acts["left"].isEnabled()  # axis titles have no alignment
+    bar.act_bold.trigger()
+    assert w.spec.style.ylabel_bold is True
+    size = float(bar.size_box.currentText())
+    bar.act_grow.trigger()
+    assert w.spec.style.ylabel_size == step_size(size, True)
+    bar.color_btn._choose("#c00000")
+    assert w.spec.style.ylabel_color == "#c00000"
+    assert w.spec.style.xlabel_color is None  # only the selected text changes
+    w.selection.set_target("title")
+    bar.align_acts["left"].trigger()
+    bar.act_italic.trigger()
+    assert w.spec.style.title_loc == "left" and w.spec.style.title_italic
+    w.selection.set_target("x_axis")
+    assert not bar.act_bold.isEnabled()
+    bar.size_box.setEditText("13")
+    bar._size_typed()
+    assert w.spec.x_axis.tick_label_size == 13
+    w.selection.clear()  # nothing selected: the whole chart's font
+    bar.font_box.setEditText("serif")
+    bar.font_box.lineEdit().editingFinished.emit()
+    assert w.spec.style.font_family == "serif"
+    w.undo()
+    assert w.spec.style.font_family != "serif"  # undoable like any change
+    assert step_size(10, True) == 10.5 and step_size(10, False) == 9

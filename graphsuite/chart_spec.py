@@ -152,6 +152,18 @@ class StyleOptions:
     palette: str = "okabe-ito"
     xlabel_size: float | None = None  # axis title font sizes; None -> rc default
     ylabel_size: float | None = None
+    # Text of the titles, on its own (None = same as the chart's text)
+    title_font: str | None = None
+    title_color: str | None = None
+    title_italic: bool = False
+    xlabel_font: str | None = None
+    xlabel_color: str | None = None
+    xlabel_bold: bool = False
+    xlabel_italic: bool = False
+    ylabel_font: str | None = None
+    ylabel_color: str | None = None
+    ylabel_bold: bool = False
+    ylabel_italic: bool = False
     # Positions set by dragging on the chart (figure fractions, 0..1); None = automatic.
     title_xy: list[float] | None = None  # centre of the chart title
     xlabel_xy: list[float] | None = None  # centre of the horizontal axis title
@@ -202,6 +214,8 @@ class AxisOptions:
     reverse: bool = False
     major_unit: float | None = None
     tick_label_size: float | None = None
+    tick_label_color: str | None = None  # None -> chart text colour
+    tick_label_font: str | None = None  # None -> chart font
 
 
 @dataclass
@@ -273,6 +287,9 @@ class Annotation:
     color: str | None = None  # None -> black (text/pen) or series colour (point)
     size: float | None = None  # font size; None -> chart font size
     bold: bool = False
+    italic: bool = False
+    font: str | None = None  # None -> chart font
+    align: str = "left"  # text boxes and point labels: left | center | right
     box: bool = False  # draw a box behind text
     box_width: float | None = None  # text box width in points (wraps text); None = no wrap
     box_height: float | None = None  # text box height in points; None = fit the text

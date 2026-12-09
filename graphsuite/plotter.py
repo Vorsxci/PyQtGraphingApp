@@ -711,17 +711,19 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     val_title = s.ylabel or y_default
     xlabel, ylabel = (val_title, cat_title) if horizontal else (cat_title, val_title)
     fig = ax.figure
-    for on, text, xy, size, gid, rot in (
-            (el.axis_title_x, xlabel, s.xlabel_xy, s.xlabel_size, "axis_title_x", 0),
-            (el.axis_title_y, ylabel, s.ylabel_xy, s.ylabel_size, "axis_title_y", 90)):
+    for on, text, xy, size, gid, rot, p in (
+            (el.axis_title_x, xlabel, s.xlabel_xy, s.xlabel_size, "axis_title_x", 0, "xlabel"),
+            (el.axis_title_y, ylabel, s.ylabel_xy, s.ylabel_size, "axis_title_y", 90, "ylabel")):
         if not on:
             continue
+        look = _text_kw(getattr(s, f"{p}_font"), getattr(s, f"{p}_color"),
+                        getattr(s, f"{p}_bold"), getattr(s, f"{p}_italic"))
         if xy:  # dragged somewhere: free text at that spot
             ax.text(xy[0], xy[1], text, transform=fig.transFigure, ha="center", va="center",
                     rotation=rot, fontsize=size or mpl.rcParams["axes.labelsize"], gid=gid,
-                    in_layout=False, clip_on=False)
+                    in_layout=False, clip_on=False, **look)
         else:
-            label = (ax.set_xlabel if gid == "axis_title_x" else ax.set_ylabel)(text)
+            label = (ax.set_xlabel if gid == "axis_title_x" else ax.set_ylabel)(text, **look)
             if size:
                 label.set_fontsize(size)
             label.set_gid(gid)
@@ -730,8 +732,8 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     if el.chart_title and s.title:
         loc = s.title_loc if s.title_loc in ("left", "right", "center") else "center"
         pad = 6 + (s.font_size * 2.2 if el.legend == "top" and len(handles) > 1 else 0)
-        kw = dict(fontweight="bold" if s.title_bold else "normal",
-                  fontsize=s.title_size or s.font_size * 1.2)
+        kw = dict(fontsize=s.title_size or s.font_size * 1.2,
+                  **_text_kw(s.title_font, s.title_color, s.title_bold, s.title_italic))
         if s.title_xy:
             ax.text(s.title_xy[0], s.title_xy[1], s.title, transform=ax.figure.transFigure,
                     ha="center", va="center", gid="title", in_layout=False, clip_on=False, **kw)
@@ -781,6 +783,16 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             leg.set_in_layout(False)
 
 
+def _text_kw(font: str | None, color: str | None, bold: bool, italic: bool) -> dict:
+    """Font settings of one piece of text; unset ones follow the chart's text."""
+    kw = {"fontweight": "bold" if bold else "normal", "fontstyle": "italic" if italic else "normal"}
+    if font:
+        kw["fontfamily"] = font
+    if color:
+        kw["color"] = color
+    return kw
+
+
 def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) -> None:
     if not visible:
         axis.set_visible(False)
@@ -788,6 +800,10 @@ def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) 
         return
     if opts.tick_label_size:
         ax.tick_params(axis=which, labelsize=opts.tick_label_size)
+    if opts.tick_label_color:
+        ax.tick_params(axis=which, labelcolor=opts.tick_label_color)
+    if opts.tick_label_font:
+        ax.tick_params(axis=which, labelfontfamily=opts.tick_label_font)
     if not numeric:
         return
     if opts.log_scale:
@@ -853,8 +869,9 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
             size = a.size or fs
             weight = "bold" if a.bold else "normal"
             text = a.text
+            family = a.font or spec.style.font_family
             if a.box_width:
-                text = wrap_text(text, a.box_width, size, weight, spec.style.font_family)
+                text = wrap_text(text, a.box_width, size, weight, family)
             bbox = None
             if a.box and a.box_width:
                 # A box of the size the user dragged it to (at least tall enough for
@@ -871,9 +888,13 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
             elif a.box:
                 bbox = dict(boxstyle="square,pad=0.3", fc="white", ec=a.color or "#333333", lw=0.8)
             # (x, y) is the top-left corner of the text box, as in Office apps.
-            t = ax.text(a.x, a.y, text, transform=trans, fontsize=size,
-                        color=a.color or "#000000", fontweight=weight, ha="left", va="top",
-                        linespacing=1.25, clip_on=False, bbox=bbox, zorder=6)
+            ha = a.align if a.align in ("left", "center", "right") and a.box_width else "left"
+            shift = {"left": 0.0, "center": 0.5, "right": 1.0}[ha] * (a.box_width or 0.0)
+            place = mtransforms.offset_copy(trans, fig=fig, x=shift, y=0, units="points") if shift else trans
+            t = ax.text(a.x, a.y, text, transform=place, fontsize=size,
+                        color=a.color or "#000000", fontweight=weight, ha=ha, va="top",
+                        multialignment=ha, linespacing=1.25, clip_on=False, bbox=bbox, zorder=6,
+                        fontstyle="italic" if a.italic else "normal", fontfamily=family)
             t.set_gid(gid)
 
 
@@ -890,10 +911,11 @@ def point_label_box(a, spec: ChartSpec, data: PlotData | None = None
     text = a.text or format_point_label(a.x, a.y, data)
     pad = POINT_LABEL_PAD
     if a.box_width:
-        text = wrap_text(text, max(4.0, a.box_width - 2 * pad), size, weight, spec.style.font_family)
+        text = wrap_text(text, max(4.0, a.box_width - 2 * pad), size, weight,
+                         a.font or spec.style.font_family)
         w = a.box_width
     else:
-        w = text_size_pt(text, size, weight, spec.style.font_family)[0] + 2 * pad
+        w = text_size_pt(text, size, weight, a.font or spec.style.font_family)[0] + 2 * pad
     natural_h = (text.count("\n") + 1) * size * 1.25 + 2 * pad
     h = max(a.box_height or 0.0, natural_h)
     dx = 6.0 if a.dx is None else a.dx
@@ -923,9 +945,13 @@ def _draw_point_label(fig: Figure, ax: Axes, trans, a, gid: str, data: PlotData,
                          gid=gid, in_layout=False)
     ax.add_artist(box)
     pad = POINT_LABEL_PAD
-    t = ax.text((dx + pad) / 72, (dy - pad) / 72, text, transform=at_point, fontsize=size,
-                color=color, fontweight="bold" if a.bold else "normal", ha="left", va="top",
-                linespacing=1.25, clip_on=False, zorder=6.2, in_layout=False)
+    ha = a.align if a.align in ("left", "center", "right") else "left"
+    tx = {"left": dx + pad, "center": dx + w / 2, "right": dx + w - pad}[ha]
+    t = ax.text(tx / 72, (dy - pad) / 72, text, transform=at_point, fontsize=size,
+                color=color, fontweight="bold" if a.bold else "normal", ha=ha, va="top",
+                multialignment=ha, linespacing=1.25, clip_on=False, zorder=6.2, in_layout=False,
+                fontstyle="italic" if a.italic else "normal",
+                fontfamily=a.font or spec.style.font_family)
     t.set_gid(gid)
     # Connector, only when the box has been moved away from the point.
     gap_x = max(0.0, dx, -(dx + w))
