@@ -93,6 +93,7 @@ The chart tools follow Excel's layout:
 | Save the whole session | *File › Save Project* (`Ctrl+S`) writes one `.pgs` file holding the data and every graph; *Open Project…* (`Ctrl+Shift+O`) or dropping a `.pgs` on the exe reopens it. Your original CSVs are never modified |
 | Open one or more CSVs | **Open CSV…** or `Ctrl+O` (comma, semicolon and tab files are detected automatically) |
 | Instrument exports (plate readers, spectrophotometers…) | Files with instrument info, dates or notes around the table open an import window: the table is found automatically and highlighted, extra info is skipped. Pick another table if the file holds several, or click a line to make it the header. Kinetic times like `0:10:00` become minutes, `OVRFLW` becomes a gap. **File › Import CSV with Options…** shows the window for any file. Reload reads the same table again |
+| Andor `.sif` files (Raman / spectrometer) | **Open** a `.sif` from Andor Solis. The spectrum becomes a table with Pixel, Wavelength (nm) and Raman shift (cm⁻¹) (from the file's calibration and laser wavelength) plus the counts of each frame, and is graphed against Raman shift. If the file kept the camera image (several CCD rows), each image also gets a table (one column per CCD row) and a **Heatmap** graph. The file is only read, never changed |
 | Reload the current file after editing it in Excel | **Reload** or `F5` |
 | Map data | Left panel: X values, one or more series (Ctrl/Shift-click), optional *Group by* column for long-format data. **Chart › Combine Repeated X Values** plots one point per X (mean, median, sum, min, max, count, std) and **Chart › Sort by X** sorts the rows |
 | Choose the chart | **Change Chart Type…** (`Ctrl+T`): families on the left, variants across the top, each previewed with your own data |
@@ -193,6 +194,7 @@ plotter.export(df, spec, "sales.svg")
 | `graphsuite/figure_canvas.py` | The Figure sheet: page, graph/image/text/shape items on a `QGraphicsScene`, format panel, layout undo, PNG/JPG/SVG export | yes |
 | `graphsuite/data_functions.py` | Function columns (`ColumnFunction` recipes: Average, Stdev, SEM, …) recomputed row by row | no |
 | `graphsuite/table_finder.py` | Finds the data table inside CSVs with instrument metadata around it (delimiter, header row, data lines) | no |
+| `graphsuite/sif_reader.py` | Reads Andor `.sif` spectra and CCD images (adapted from sif_parser, BSD licence) | no |
 | `graphsuite/import_dialog.py` | Import window: raw file with the detected table highlighted, table/line pickers, preview | yes |
 | `graphsuite/data_view.py` | The Data sheet: editable spreadsheet over the DataFrame (only visible cells are drawn), paste, Add Function dialog, data undo | yes |
 | `graphsuite/format_pane.py` | The Format pane | yes |

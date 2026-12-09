@@ -282,6 +282,15 @@ class FormatPane(QWidget):
                     lambda v: setattr(s, "font_family", v))
         self._spin(sec, "Size", 5, 36, 0.5, lambda: s.font_size,
                    lambda v: setattr(s, "font_size", v), " pt", 1)
+        if self.spec.chart_family == "Heatmap":
+            sec = self._section("Heatmap")
+            self._combo(sec, "Color scale", {c: c for c in plotter.COLORMAPS},
+                        lambda: s.colormap, lambda v: setattr(s, "colormap", v))
+            self._text(sec, "Scale title", lambda: s.color_scale_label,
+                       lambda v: setattr(s, "color_scale_label", v), "Automatic")
+            el = self.spec.elements
+            self._check(sec, "Show color scale", lambda: el.color_scale,
+                        lambda v: setattr(el, "color_scale", v))
         sec = self._section("Series Colors")
         self._combo(sec, "Palette", {p: p for p in plotter.PALETTES}, lambda: s.palette,
                     lambda v: setattr(s, "palette", v))

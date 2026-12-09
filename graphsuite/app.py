@@ -64,6 +64,11 @@ def self_test(csv_path: str, out_dir: str) -> int:
         for ext in ("png", "jpg", "svg", "pdf"):
             plotter.export(df, spec, str(out / f"graph.{ext}"), dpi=100)
             log.append(f"graph.{ext} ok")
+        from . import sif_reader  # noqa: F401 - bundled for Andor .sif files
+        heat = spec.copy()
+        heat.chart_family, heat.variant = "Heatmap", "Heatmap"
+        plotter.export(df, heat, str(out / "heatmap.png"), dpi=100)
+        log.append("heatmap + sif reader ok")
         log.append(f"copy graph: {w.copy_graph()}")
         w.sheets.setCurrentIndex(w.FIGURE_SHEET)
         item = w.figure_tab.add_graph(w.graphs[0].uid)

@@ -16,7 +16,8 @@ ICON = str(ROOT / "graphsuite" / "resources" / "icon.ico")
 a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "graphsuite" / "resources"), "graphsuite/resources")],
+    datas=[(str(ROOT / "graphsuite" / "resources"), "graphsuite/resources"),
+           (str(ROOT / "packaging" / "licenses"), "licenses")],
     # matplotlib loads the writer for each file type only when saving, so
     # PyInstaller can't see them: list every format the app exports.
     hiddenimports=[
@@ -26,6 +27,7 @@ a = Analysis(
         "matplotlib.backends.backend_pdf",
         "PIL.JpegImagePlugin",
         "PIL.PngImagePlugin",
+        "graphsuite.sif_reader",  # imported only when a .sif file is opened
     ],
     excludes=[
         # Not used; keeps the build smaller and avoids Qt binding clashes.

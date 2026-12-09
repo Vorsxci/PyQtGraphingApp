@@ -25,6 +25,16 @@ from .table_finder import (
 MAX_RECENT = 10
 
 
+def is_sif_path(path: str | Path) -> bool:
+    """An Andor .sif file (by extension; the reader checks the content)."""
+    return str(path).lower().endswith(".sif")
+
+
+#: Columns that hold a spectrum's x values (pixel / wavelength / Raman shift),
+#: so they are offered as X but not plotted as series by default.
+AXIS_COLUMNS = ("Pixel", "Wavelength (nm)", "Raman shift (cm⁻¹)", "Calibrated X")
+
+
 def load_csv(path: str | Path, region: TableRegion | None = None) -> pd.DataFrame:
     """Read a CSV-like file into a DataFrame. See :func:`load_table`."""
     return load_table(path, region)[0]
@@ -140,6 +150,9 @@ def guess_x_column(df: pd.DataFrame) -> str | None:
     cols = [str(c) for c in df.columns]
     if not cols:
         return None
+    for c in cols:  # Raman data: plot against Raman shift
+        if _norm(c).startswith("ramanshift"):
+            return c
     for c in cols:
         n = _norm(c)
         if n in _X_NAMES or any(n.startswith(name) and len(name) > 2 for name in _X_NAMES):
@@ -164,6 +177,7 @@ class Dataset:
     df: pd.DataFrame
     functions: list = field(default_factory=list)  # data_functions.ColumnFunction recipes
     region: TableRegion | None = None  # where the table sits in a file with extra info
+    part: str | None = None  # which table of a multi-table file (.sif: "spectra", "image:0")
 
 
 @dataclass
@@ -190,6 +204,8 @@ class DatasetRegistry:
         default it is found automatically.
         """
         path = Path(path).resolve()
+        if is_sif_path(path):
+            return self.load_sif(path)[0]
         df, region = load_table(path, region)
         for ds in self.datasets.values():
             if ds.path == path:
@@ -202,10 +218,45 @@ class DatasetRegistry:
         self._remember(path)
         return ds
 
+    def load_sif(self, path: str | Path) -> list[Dataset]:
+        """Load an Andor .sif file as its spectra table plus, for camera images,
+        one table per CCD image (see :mod:`sif_reader`). Reopening a file
+        replaces the tables it gave before."""
+        from . import sif_reader
+
+        path = Path(path).resolve()
+        parts = sif_reader.tables(path)
+        out = []
+        n_images = sum(1 for part, _ in parts if part.startswith("image:"))
+        for part, df in parts:
+            ds = next((d for d in self.datasets.values() if d.path == path and d.part == part), None)
+            if ds is not None:
+                ds.df = df
+            else:
+                if part == "spectra":
+                    stem = path.stem
+                elif n_images == 1:
+                    stem = f"{path.stem} CCD"
+                else:
+                    stem = f"{path.stem} CCD frame {int(part.split(':')[1]) + 1}"
+                ds = Dataset(key=self._unique_key(stem), path=path, df=df, part=part)
+                self.datasets[ds.key] = ds
+            out.append(ds)
+        self._remember(path)
+        return out
+
     def reload(self, key: str) -> Dataset:
         ds = self.datasets[key]
         if ds.path is None or not ds.path.exists():
             raise FileNotFoundError(f"The original file for {key!r} is not available.")
+        if ds.part is not None or is_sif_path(ds.path):
+            from . import sif_reader
+
+            ds.df = sif_reader.table(ds.path, ds.part or "spectra")
+            if ds.functions:
+                from .data_functions import apply_functions
+                apply_functions(ds.df, ds.functions)
+            return ds
         region = ds.region
         if region is not None:
             # same place in the file, but follow the table if rows were added
@@ -218,10 +269,11 @@ class DatasetRegistry:
         return ds
 
     def add(self, key: str, df: pd.DataFrame, path: str | Path | None = None,
-            functions: list | None = None, region: TableRegion | None = None) -> Dataset:
+            functions: list | None = None, region: TableRegion | None = None,
+            part: str | None = None) -> Dataset:
         """Register an in-memory table (e.g. from a project file) under ``key``."""
         ds = Dataset(key=key, path=Path(path) if path else None, df=df,
-                     functions=list(functions or []), region=region)
+                     functions=list(functions or []), region=region, part=part)
         self.datasets[key] = ds
         return ds
 

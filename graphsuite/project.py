@@ -42,6 +42,7 @@ class DatasetRecord:
     df: pd.DataFrame
     functions: list[dict] = field(default_factory=list)  # ColumnFunction.to_dict()
     region: dict | None = None  # table_finder.TableRegion.to_dict() for instrument files
+    part: str | None = None  # which table of a multi-table source (.sif: "spectra", "image:0")
 
 
 @dataclass
@@ -60,7 +61,7 @@ def save_project(path: str | Path, project: Project) -> Path:
         "format": "PubliGraph Suite project",
         "version": FORMAT_VERSION,
         "datasets": [{"key": d.key, "source": d.source, "file": f"data/{i}.csv",
-                      "functions": d.functions, "region": d.region}
+                      "functions": d.functions, "region": d.region, "part": d.part}
                      for i, d in enumerate(project.datasets)],
         "graphs": [{"name": g.name, "uid": g.uid, "spec": g.spec} for g in project.graphs],
         "active_graph": project.active_graph,
@@ -86,7 +87,7 @@ def load_project(path: str | Path) -> Project:
             df = pd.read_csv(io.BytesIO(zf.read(d["file"])))
             datasets.append(DatasetRecord(key=d["key"], source=d.get("source", ""), df=df,
                                           functions=list(d.get("functions", [])),
-                                          region=d.get("region")))
+                                          region=d.get("region"), part=d.get("part")))
     graphs = [GraphDoc(name=g["name"], spec=g["spec"], uid=g.get("uid") or uuid.uuid4().hex)
               for g in meta.get("graphs", [])]
     active = int(meta.get("active_graph", 0))
