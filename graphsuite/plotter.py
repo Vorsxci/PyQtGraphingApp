@@ -272,6 +272,8 @@ def invert_colors(fig: Figure) -> None:
             artist.set_facecolor(flip(artist.get_facecolor()))
             artist.set_edgecolor(flip(artist.get_edgecolor()))
         elif isinstance(artist, Collection):
+            if artist.get_array() is not None:
+                continue  # heatmap cells: their colours are data, keep the colour scale
             if len(artist.get_facecolor()):
                 artist.set_facecolor([_flip_grey(tuple(c)) for c in artist.get_facecolor()])
             if len(artist.get_edgecolor()):

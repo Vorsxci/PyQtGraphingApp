@@ -99,3 +99,20 @@ def test_sif_parts_survive_project_round_trip(image, tmp_path):
     recs = [DatasetRecord(d.key, str(d.path), d.df, [], None, d.part) for d in reg.load_sif(path)]
     out = save_project(tmp_path / "p.pgs", Project(recs))
     assert [d.part for d in load_project(out).datasets] == ["spectra", "image:0", "image:1"]
+
+
+def test_inverted_heatmap_keeps_its_colour_scale(image):
+    path, _ = image
+    df = sif_reader.table(path, "image:0")
+    rows = [c for c in df.columns if c.startswith("Row ")]
+    spec = ChartSpec(chart_family="Heatmap", variant="Heatmap", x="Pixel", y=rows)
+    spec.style.colormap = "gray"
+    plain = plotter.render(df, spec)
+    plain.canvas.draw()
+    spec.style.inverted = True
+    inv = plotter.render(df, spec)
+    inv.canvas.draw()
+    mesh = [c for c in plain.axes[0].collections if c.get_array() is not None][0]
+    mesh_inv = [c for c in inv.axes[0].collections if c.get_array() is not None][0]
+    assert np.allclose(mesh.get_facecolor(), mesh_inv.get_facecolor())
+    assert inv.axes[0].xaxis.label.get_color() in ("white", "#ffffff", (1.0, 1.0, 1.0, 1.0))
