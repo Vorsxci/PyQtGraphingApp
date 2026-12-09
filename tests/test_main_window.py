@@ -708,3 +708,22 @@ def test_opens_sif_spectrum_and_ccd_heatmap(window, tmp_path):
     w._populate_elements_menu()
     assert "Color Scale" in [a.text() for a in w.elements_menu.actions()]
     w.open_format("chart_area")
+
+
+def test_error_bars_per_series_in_format_pane(window):
+    from PyQt6.QtWidgets import QComboBox
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter with Smooth Lines and Markers")
+    w._set_element("error_bars", "custom")
+    w.open_format("errorbars:S2")
+    types = [c for c in w.format_pane.findChildren(QComboBox) if c.findData("chart") >= 0
+             and c.findData("std_dev") >= 0]
+    assert len(types) == 1 and types[0].currentData() == "chart"
+    types[0].setCurrentIndex(types[0].findData("none"))
+    assert w.spec.series["S2"].error_kind == "none"
+    w.render()
+    gids = {c.get_gid() for c in w.figure.axes[0].collections}
+    assert gids == {"errorbars:S1", "errorbars:S3"}
+    w._set_element("error_bars", "std_error")  # the chart-wide choice resets every series
+    assert w.spec.series["S2"].error_kind is None

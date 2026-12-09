@@ -64,7 +64,14 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     how = spec.transforms.get("aggregate", "none")
     dropna = spec.transforms.get("dropna", True)
     el = spec.elements
-    err_kind = el.error_bars
+
+    def error_settings(name: str) -> tuple[str, float | None, str]:
+        """Error type, amount and direction of series ``name``: its own, or the chart's."""
+        st = spec.series.get(name) if not spec.group else None
+        kind = st.error_kind if st is not None and st.error_kind else el.error_bars
+        amount = st.error_amount if st is not None and st.error_kind else el.error_amount
+        direction = st.error_direction if st is not None and st.error_direction else el.error_direction
+        return kind, amount, direction
 
     work = df.copy()
     x_col = spec.x
@@ -74,10 +81,10 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
 
     # Custom error columns travel with their series through aggregation.
     err_cols: dict[str, str] = {}
-    if err_kind == "custom" and not spec.group:
+    if not spec.group:
         for y in spec.y:
             col = spec.series.get(y).error_column if y in spec.series else None
-            if col and col in work.columns:
+            if error_settings(y)[0] == "custom" and col and col in work.columns:
                 err_cols[y] = col
 
     needed = [x_col, *spec.y, *err_cols.values()] + ([spec.group] if spec.group else [])
@@ -95,49 +102,51 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         values_long = work
     values = _to_wide(values_long, x_col, spec)
 
-    # ---- error bars -----------------------------------------------------
-    errors = None
-    if err_kind in ("std_dev", "std_error") and how != "none":
-        # Per-point spread of the aggregated replicates (the useful case).
-        stat = "std" if err_kind == "std_dev" else "sem"
-        e = _to_wide(aggregate(work, keys, list(spec.y), stat), x_col, spec)
-        errors = e.reindex(index=values.index, columns=values.columns)
-        if err_kind == "std_dev":
-            errors = errors * (el.error_amount or 1.0)
-    elif err_kind == "std_dev":
-        # Excel: n standard deviations of the whole series, same for every point.
-        n = el.error_amount or 1.0
-        errors = pd.DataFrame({c: np.full(len(values), values[c].std(ddof=1) * n)
-                               for c in values.columns}, index=values.index)
-    elif err_kind == "std_error":
-        errors = pd.DataFrame({c: np.full(len(values), values[c].std(ddof=1) /
-                                          np.sqrt(values[c].count()))
-                               for c in values.columns}, index=values.index)
-    elif err_kind == "percentage":
-        errors = values.abs() * (el.error_amount if el.error_amount is not None else 5.0) / 100
-    elif err_kind == "fixed":
-        errors = values * 0 + (el.error_amount if el.error_amount is not None else 1.0)
-    elif err_kind == "custom" and err_cols:
-        wide_long = values_long.set_index(x_col)
-        errors = pd.DataFrame(index=values.index, columns=values.columns, dtype=float)
-        for y, col in err_cols.items():
-            errors[y] = wide_long[col].to_numpy(dtype=float)
+    # ---- error bars (each series may have its own) ------------------------
+    spread: dict[str, pd.DataFrame] = {}
 
-    if errors is not None:
-        errors = errors.reindex(index=values.index, columns=values.columns).abs()
+    def replicate_spread(stat: str) -> pd.DataFrame:
+        if stat not in spread:
+            e = _to_wide(aggregate(work, keys, list(spec.y), stat), x_col, spec)
+            spread[stat] = e.reindex(index=values.index, columns=values.columns)
+        return spread[stat]
+
+    plus = pd.DataFrame(np.nan, index=values.index, columns=values.columns, dtype=float)
+    minus = plus.copy()
+    any_errors = False
+    for c in values.columns:
+        kind, amount, direction = error_settings(str(c))
+        v = values[c].astype(float)
+        if kind in ("std_dev", "std_error") and how != "none":
+            # Per-point spread of the aggregated replicates (the useful case).
+            e = replicate_spread("std" if kind == "std_dev" else "sem")[c]
+            if kind == "std_dev":
+                e = e * (amount or 1.0)
+        elif kind == "std_dev":
+            # Excel: n standard deviations of the whole series, same for every point.
+            e = pd.Series(v.std(ddof=1) * (amount or 1.0), index=values.index)
+        elif kind == "std_error":
+            e = pd.Series(v.std(ddof=1) / np.sqrt(v.count()), index=values.index)
+        elif kind == "percentage":
+            e = v.abs() * (amount if amount is not None else 5.0) / 100
+        elif kind == "fixed":
+            e = v * 0 + (amount if amount is not None else 1.0)
+        elif kind == "custom" and c in err_cols:
+            e = pd.Series(values_long.set_index(x_col)[err_cols[c]].to_numpy(dtype=float),
+                          index=values.index)
+        else:
+            continue
+        e = e.reindex(values.index).abs()
+        any_errors = True
+        plus[c] = e if direction != "minus" else e * 0
+        minus[c] = e if direction != "plus" else e * 0
 
     if spec.transforms.get("sort_x", False):
         order = np.argsort(values.index.to_numpy(), kind="stable")
         values = values.iloc[order]
-        if errors is not None:
-            errors = errors.iloc[order]
-
-    plus = minus = errors
-    if errors is not None:
-        if el.error_direction == "plus":
-            minus = errors * 0
-        elif el.error_direction == "minus":
-            plus = errors * 0
+        plus, minus = plus.iloc[order], minus.iloc[order]
+    if not any_errors:
+        plus = minus = None
 
     x_is_numeric = pd.api.types.is_numeric_dtype(values.index)
     return PlotData(values=values, errors_plus=plus, errors_minus=minus, x_label=x_col,

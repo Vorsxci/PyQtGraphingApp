@@ -141,3 +141,38 @@ def test_smooth_curve_back_and_forth_x_has_no_loops():
     y = np.array([0, 1, 0, 2, 1.0])
     xs, ys = smooth_curve(x, y)
     assert np.isfinite(xs).all() and xs.min() >= -0.2 and xs.max() <= 3.2
+
+
+def test_each_series_has_its_own_error_bars():
+    df = pd.DataFrame({"t": [1, 2, 3], "S1": [10.0, 20.0, 30.0], "S2": [5.0, 5.0, 5.0],
+                       "S3": [1.0, 1.0, 1.0], "S1 stdev": [1.0, 2.0, 3.0]})
+    spec = ChartSpec(x="t", y=["S1", "S2", "S3"])
+    spec.elements.error_bars, spec.elements.error_amount = "fixed", 0.5  # chart default
+    s1 = spec.series_style("S1")
+    s1.error_kind, s1.error_column = "custom", "S1 stdev"
+    s2 = spec.series_style("S2")
+    s2.error_kind, s2.error_amount, s2.error_direction = "percentage", 20, "minus"
+    d = prepare(df, spec)
+    assert d.errors_plus["S1"].tolist() == [1.0, 2.0, 3.0]
+    assert d.errors_minus["S2"].tolist() == pytest.approx([1.0, 1.0, 1.0])
+    assert d.errors_plus["S2"].fillna(0).tolist() == [0.0, 0.0, 0.0]
+    assert d.errors_plus["S3"].tolist() == pytest.approx([0.5, 0.5, 0.5])  # follows chart
+    assert spec.validate(df) == []
+
+
+def test_series_errors_without_chart_errors_and_series_opt_out():
+    df = pd.DataFrame({"t": [1, 2, 3], "a": [10.0, 20.0, 30.0], "b": [1.0, 2.0, 3.0]})
+    spec = ChartSpec(x="t", y=["a", "b"])  # chart has no error bars
+    st = spec.series_style("a")
+    st.error_kind, st.error_amount = "fixed", 2.0
+    d = prepare(df, spec)
+    assert d.errors_plus["a"].tolist() == [2.0, 2.0, 2.0]
+    assert d.errors_plus["b"].isna().all()
+    spec.elements.error_bars = "fixed"
+    spec.elements.error_amount = 1.0
+    st.error_kind = "none"
+    d = prepare(df, spec)
+    assert d.errors_plus["a"].isna().all()
+    assert d.errors_plus["b"].tolist() == [1.0, 1.0, 1.0]
+    st.error_kind = "bogus"
+    assert any("bogus" in p for p in spec.validate(df))

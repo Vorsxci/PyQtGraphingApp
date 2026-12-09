@@ -402,3 +402,25 @@ def test_invert_colors_makes_a_black_chart_with_white_text():
     note = [t for t in ax.texts if t.get_gid() == "annotation:0"][0]
     assert to_hex(note.get_color()) == "#ffffff"
     assert to_hex(note.get_bbox_patch().get_facecolor()) == "#000000"
+
+
+@pytest.mark.parametrize("family,variant", [("X Y (Scatter)", "Scatter with Smooth Lines"),
+                                            ("Line", "Line with Markers"),
+                                            ("Bar/Column", "Clustered Column")])
+def test_per_series_error_bars_draw_only_where_set(family, variant):
+    import pandas as pd
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "a": [10.0, 20.0, 30.0], "b": [5.0, 6.0, 7.0],
+                       "sd": [1.0, 2.0, 3.0]})
+    spec = ChartSpec(chart_family=family, variant=variant, x="t", y=["a", "b"])
+    st = spec.series_style("a")
+    st.error_kind, st.error_column = "custom", "sd"
+    spec.series_style("b").error_kind = "none"
+    for style in ("bars", "band", "both"):
+        st.error_style = style
+        fig = plotter.render(df, spec)
+        gids = {a.get_gid() for a in [*fig.axes[0].collections, *fig.axes[0].patches,
+                                      *fig.axes[0].lines]}
+        assert "errorbars:a" in gids and "errorbars:b" not in gids
