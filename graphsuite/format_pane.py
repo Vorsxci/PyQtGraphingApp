@@ -105,6 +105,9 @@ class FormatPane(QWidget):
         self.target_combo.clear()
         for key, label in FIXED_TARGETS:
             self.target_combo.addItem(label, key)
+        if plotter.secondary_series(spec, self.series_names):
+            self.target_combo.addItem("Secondary Vertical (Y2) Axis", "y2_axis")
+            self.target_combo.addItem("Secondary Vertical Axis Title", "axis_title_y2")
         for name in self.series_names:
             self.target_combo.addItem(f'Series "{name}"', f"series:{name}")
         for i, a in enumerate(spec.annotations):
@@ -166,12 +169,12 @@ class FormatPane(QWidget):
         elif target == "title":
             self.title.setText("Format Chart Title")
             self._build_title()
-        elif target in ("x_axis", "y_axis"):
+        elif target in ("x_axis", "y_axis", "y2_axis"):
             self.title.setText("Format Axis")
-            self._build_axis(target[0])
-        elif target in ("axis_title_x", "axis_title_y"):
+            self._build_axis(target.split("_")[0])
+        elif target in ("axis_title_x", "axis_title_y", "axis_title_y2"):
             self.title.setText("Format Axis Title")
-            self._build_axis_title(target[-1])
+            self._build_axis_title(target.rsplit("_", 1)[1])
         elif target == "legend":
             self.title.setText("Format Legend")
             self._build_legend()
@@ -283,6 +286,16 @@ class FormatPane(QWidget):
                     lambda v: setattr(s, "font_family", v))
         self._spin(sec, "Size", 5, 36, 0.5, lambda: s.font_size,
                    lambda v: setattr(s, "font_size", v), " pt", 1)
+        if self.spec.variant == plotter.WATERFALL:
+            sec = self._section("Offset Lines (Waterfall)")
+            self._optional_float(sec, "Vertical offset", lambda: s.waterfall_offset,
+                                 lambda v: setattr(s, "waterfall_offset", v))
+            self._optional_float(sec, "Horizontal shift", lambda: s.waterfall_shift or None,
+                                 lambda v: setattr(s, "waterfall_shift", v or 0.0))
+        if self.spec.variant == "Bubble":
+            sec = self._section("Bubbles")
+            self._spin(sec, "Largest bubble", 4, 120, 1, lambda: s.bubble_size,
+                       lambda v: setattr(s, "bubble_size", v), " pt", 0)
         if self.spec.chart_family == "Heatmap":
             sec = self._section("Heatmap")
             self._combo(sec, "Color scale", {c: c for c in plotter.COLORMAPS},
@@ -368,15 +381,23 @@ class FormatPane(QWidget):
     def _build_axis_title(self, which: str) -> None:
         el, s = self.spec.elements, self.spec.style
         attr = "xlabel" if which == "x" else "ylabel"
+        shown = "x" if which == "x" else "y"  # both vertical titles share their switch
         sec = self._section("Title Options")
-        self._check(sec, "Show axis title", lambda: getattr(el, f"axis_title_{which}"),
-                    lambda v: setattr(el, f"axis_title_{which}", v))
-        self._text(sec, "Text", lambda: getattr(s, attr), lambda v: setattr(s, attr, v), "Automatic")
+        self._check(sec, "Show axis title", lambda: getattr(el, f"axis_title_{shown}"),
+                    lambda v: setattr(el, f"axis_title_{shown}", v))
+        text_attr = "y2label" if which == "y2" else attr
+        self._text(sec, "Text", lambda: getattr(s, text_attr),
+                   lambda v: setattr(s, text_attr, v), "Automatic")
         self._text_format(s, attr, f"{s.font_size:g} pt")
 
     def _build_axis(self, which: str) -> None:
-        opts = self.spec.x_axis if which == "x" else self.spec.y_axis
+        opts = {"x": self.spec.x_axis, "y": self.spec.y_axis, "y2": self.spec.y2_axis}[which]
         el = self.spec.elements
+        forced = plotter.LOG_VARIANTS.get(self.spec.variant, (False, False))
+        if forced[0 if which == "x" else 1]:
+            self._section("Scale").add_row("", QLabel(
+                "The chart type (Change Chart Type) makes this axis logarithmic."))
+        which = "y" if which == "y2" else which  # show/hide switches are shared
         sec = self._section("Axis Options")
         self._check(sec, "Show axis", lambda: getattr(el, f"axis_{which}"),
                     lambda v: setattr(el, f"axis_{which}", v))
@@ -428,6 +449,13 @@ class FormatPane(QWidget):
         self._text(sec, "Name", lambda: st.display_name or "",
                    lambda v: setattr(st, "display_name", v or None), name)
         self._check(sec, "Visible", lambda: st.visible, lambda v: setattr(st, "visible", v))
+        if spec.chart_family in ("Line", "X Y (Scatter)") and spec.variant not in (
+                plotter.WATERFALL, "Stacked Area", "Bubble"):
+            on_y2 = name in plotter.secondary_series(spec, self.series_names)
+            self._combo(sec, "Plot series on", {"primary": "Primary axis",
+                                                "secondary": "Secondary axis"},
+                        lambda: "secondary" if on_y2 else "primary",
+                        lambda v: self._set_secondary(name, v == "secondary"))
 
         sec = self._section("Line")
         self._combo(sec, "Line", {"automatic": "Automatic", "solid": "Solid line", "none": "No line"},
@@ -519,6 +547,14 @@ class FormatPane(QWidget):
                     lambda v: setattr(st, "trend_show_equation", v))
         self._check(sec, "Display R-squared on chart", lambda: st.trend_show_r2,
                     lambda v: setattr(st, "trend_show_r2", v))
+
+    def _set_secondary(self, name: str, on: bool) -> None:
+        spec = self.spec
+        sec = plotter.secondary_series(spec, self.series_names)  # incl. Two Y Axes' default
+        sec = [n for n in sec if n != name] + ([name] if on else [])
+        spec.secondary_y = [n for n in self.series_names if n in sec]
+        if not on and spec.variant == "Two Y Axes" and not spec.secondary_y:
+            spec.variant = "Scatter with Straight Lines and Markers"  # else it puts one back
 
     def _set_series_error_kind(self, st, kind: str | None) -> None:
         st.error_kind = kind

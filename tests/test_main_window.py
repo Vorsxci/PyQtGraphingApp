@@ -803,3 +803,30 @@ def test_switching_data_asks_to_keep_or_clear_annotations(window, qapp):
     w.undo()  # back before the clear
     assert len(w.spec.annotations) == 2  # undo brings cleared ones back
     w._dirty = False
+
+
+def test_secondary_axis_and_bubble_size_in_the_ui(window):
+    from PyQt6.QtWidgets import QComboBox
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("X Y (Scatter)", "Scatter with Straight Lines and Markers")
+    w.open_format("series:S3")
+    on = [c for c in w.format_pane.findChildren(QComboBox) if c.findData("secondary") >= 0]
+    assert len(on) == 1 and on[0].currentData() == "primary"
+    on[0].setCurrentIndex(on[0].findData("secondary"))
+    assert w.spec.secondary_y == ["S3"]
+    w.render()
+    from graphsuite import plotter
+    assert plotter.secondary_axes(w.figure) is not None
+    assert w.format_pane.target_combo.findData("y2_axis") >= 0
+    w.open_format("y2_axis")
+    assert w.format_pane.current_target() == "y2_axis"
+    # Bubble: the size picker shows only for Bubble charts
+    assert w.z_combo.isHidden()
+    w.set_chart_type("X Y (Scatter)", "Bubble")
+    assert not w.z_combo.isHidden()
+    w.z_combo.setCurrentText("S1 stdev")
+    assert w.spec.z == "S1 stdev"
+    w.render()
+    assert w.render_label.text().startswith("Rendered"), w.render_label.text()
+    w._dirty = False

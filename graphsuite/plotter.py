@@ -65,7 +65,55 @@ _LINE_VARIANTS = {
     "Scatter with Smooth Lines": (True, False, True, False),
     "Scatter with Straight Lines and Markers": (True, True, False, False),
     "Scatter with Straight Lines": (True, False, False, False),
+    "Area": (True, False, False, False),
+    "Range Area (Between Two Series)": (True, False, False, False),
+    "Stem (Drop Lines)": (False, False, False, False),
+    "Stem with Markers": (False, True, False, False),
+    "Offset Lines (Waterfall)": (True, False, False, False),
+    "Bubble": (False, True, False, False),
+    "Two Y Axes": (True, True, False, False),
+    "Log-Log": (True, True, False, False),
+    "Semi-Log (Log Y)": (True, True, False, False),
+    "Semi-Log (Log X)": (True, True, False, False),
 }
+
+#: Variants that put one or both axes on a log scale (on top of Format Axis).
+LOG_VARIANTS: dict[str, tuple[bool, bool]] = {
+    "Log-Log": (True, True), "Semi-Log (Log Y)": (False, True), "Semi-Log (Log X)": (True, False)}
+STEM_VARIANTS = ("Stem (Drop Lines)", "Stem with Markers")
+WATERFALL = "Offset Lines (Waterfall)"
+
+
+def bubble_size_column(spec: ChartSpec) -> str | None:
+    """Bubble charts: the column that sets bubble size (Z, else the last Y column)."""
+    if spec.variant != "Bubble":
+        return None
+    if spec.z:
+        return spec.z
+    return spec.y[-1] if len(spec.y) >= 2 else None
+
+
+def secondary_series(spec: ChartSpec, names: list[str]) -> list[str]:
+    """Series drawn against the right-hand (Y2) axis."""
+    if spec.chart_family not in ("Line", "X Y (Scatter)") or spec.variant in (
+            WATERFALL, "Stacked Area", "Bubble") or len(names) < 2:
+        return []
+    sec = [n for n in names if n in spec.secondary_y]
+    if not sec and spec.variant == "Two Y Axes":
+        sec = [names[-1]]
+    return sec if len(sec) < len(names) else []  # keep at least one on the left
+
+
+def series_transform(fig: Figure, name: str | None):
+    """Data -> display transform a series was drawn with (Y2 axis, waterfall offset)."""
+    trans = getattr(fig, "_pgs_series_trans", {})
+    if name in trans:
+        return trans[name]
+    return fig.axes[0].transData if fig.axes else None
+
+
+def secondary_axes(fig: Figure) -> Axes | None:
+    return getattr(fig.axes[0], "_pgs_y2", None) if fig.axes else None
 
 
 def palette_colors(name: str) -> list[str]:
@@ -198,7 +246,13 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     if problems:
         raise ValueError("\n".join(problems))
 
-    data = prepare(df, spec)
+    size_col = bubble_size_column(spec)
+    if size_col and size_col not in spec.y:  # a Z column that is not a series
+        with_size = spec.copy()
+        with_size.y = [*spec.y, size_col]
+        data = prepare(df, with_size)
+    else:
+        data = prepare(df, spec)
     with publication_style(spec.style):
         fig.clear()
         fig.set_facecolor(spec.style.background)
@@ -206,9 +260,12 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         ax = fig.add_subplot(111)
         ax.set_facecolor(spec.style.plot_background)
         ax.patch.set_gid("plot_area")
+        fig._pgs_series_trans = {}
         if spec.chart_family in ("Line", "X Y (Scatter)"):
             if spec.variant == "Stacked Area":
                 handles = _draw_area(ax, data, spec)
+            elif spec.variant == "Bubble":
+                handles = _draw_bubbles(ax, data, spec)
             else:
                 handles = _draw_lines(ax, data, spec)
         elif spec.chart_family == "Bar/Column":
@@ -417,6 +474,7 @@ class _Look:
         elif st.marker == "built-in":
             markers = True
         self.line = line
+        self.stem = spec.variant in STEM_VARIANTS
         self.step = step
         self.smooth = smooth if st.smooth is None else bool(st.smooth)
         if not markers:
@@ -441,6 +499,10 @@ class _Look:
                     alpha=self.alpha)
 
     def legend_handle(self) -> Line2D:
+        if self.stem and not self.marker:
+            return Line2D([], [], linestyle="none", marker="|", markersize=10,
+                          markeredgewidth=max(1.0, self.width * 0.7), color=self.color,
+                          alpha=self.alpha, label=self.label)
         kw = self.line_kw() if self.line else {"linestyle": "none", "color": self.color}
         if self.marker:
             kw.update(self.marker_kw())
@@ -449,7 +511,10 @@ class _Look:
 
 def _visible_series(data: PlotData, spec: ChartSpec) -> list[tuple[int, str]]:
     out = []
+    size_col = bubble_size_column(spec)
     for i, name in enumerate(data.values.columns):
+        if name == size_col:
+            continue
         st = spec.series.get(name)
         if st is None or st.visible:
             out.append((i, name))
@@ -462,28 +527,107 @@ def _visible_series(data: PlotData, spec: ChartSpec) -> list[tuple[int, str]]:
 
 
 def _draw_lines(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
-    """Line and X Y (Scatter) variants."""
+    """Line and X Y (Scatter) variants: lines, markers, area fills, stems,
+    offset (waterfall) traces, and series on a second Y axis."""
     values = data.values
     x = _x_positions(data)
+    fig = ax.figure
+    shown = _visible_series(data, spec)
+    names = [n for _, n in shown]
+    sec = set(secondary_series(spec, names))
+    ax2 = None
+    if sec:
+        ax2 = ax.twinx()
+        ax2.patch.set_visible(False)
+        ax._pgs_y2 = ax2
+    waterfall = spec.variant == WATERFALL
+    dy_step = dx_step = 0.0
+    if waterfall:
+        spans = [np.nanmax(v) - np.nanmin(v) for v in
+                 (values[n].to_numpy(dtype=float) for n in names) if np.isfinite(v).any()]
+        auto = (max(spans) if spans else 1.0) * 1.05
+        dy_step = spec.style.waterfall_offset if spec.style.waterfall_offset is not None else auto
+        dx_step = spec.style.waterfall_shift
+    log_y = LOG_VARIANTS.get(spec.variant, (False, False))[1] or spec.y_axis.log_scale
     handles = []
-    for i, name in _visible_series(data, spec):
+    traces = {}
+    for k, (i, name) in enumerate(shown):
         look = _Look(spec, name, i)
         y = values[name].to_numpy(dtype=float)
         gid = f"series:{name}"
+        target = ax2 if name in sec else ax
+        trans = target.transData
+        if waterfall:
+            trans = mtransforms.Affine2D().translate(k * dx_step, k * dy_step) + ax.transData
+        fig._pgs_series_trans[name] = trans
+        ok = np.isfinite(y)
         if look.line:
             if look.smooth:
                 xs, ys = smooth_curve(x, y)
-                ax.plot(xs, ys, gid=gid, **look.line_kw())
             else:
-                ok = np.isfinite(y)
-                ax.plot(x[ok], y[ok], gid=gid, drawstyle="steps-mid" if look.step else "default",
-                        **look.line_kw())
+                xs, ys = x[ok], y[ok]
+            target.plot(xs, ys, gid=gid, transform=trans,
+                        drawstyle="steps-mid" if look.step else "default", **look.line_kw())
+            traces[name] = (target, xs, ys, look)
+            if spec.variant == "Area":
+                base = _baseline(y[ok], log_y)
+                target.fill_between(xs, ys, base, color=look.fill, alpha=look.alpha * 0.3,
+                                    linewidth=0, gid=gid, step="mid" if look.step else None)
+        if spec.variant in STEM_VARIANTS and ok.any():
+            base = _baseline(y[ok], log_y)
+            target.vlines(x[ok], base, y[ok], colors=look.color, linewidth=look.width * 0.7,
+                          alpha=look.alpha, linestyles=look.dash, gid=gid)
+            target.axhline(base, color="#888888", linewidth=0.6, zorder=0.5)
         if look.marker:
-            ax.plot(x, y, linestyle="none", gid=gid, **look.marker_kw())
-        _draw_errors(ax, data, name, x, y, look, spec)
-        _draw_trendline(ax, x, y, name, look, spec)
-        _draw_point_labels(ax, x, y, look, spec)
+            target.plot(x, y, linestyle="none", gid=gid, transform=trans, **look.marker_kw())
+        if not waterfall:
+            _draw_errors(target, data, name, x, y, look, spec)
+            _draw_trendline(target, x, y, name, look, spec)
+            _draw_point_labels(target, x, y, look, spec)
         handles.append(look.legend_handle())
+    if spec.variant == "Range Area (Between Two Series)" and len(traces) >= 2:
+        (a1, x1, y1, lk), (a2, x2, y2, _) = list(traces.values())[:2]
+        if a1 is a2 and len(x1) > 1 and len(x2) > 1:
+            grid = np.union1d(x1, x2)
+            lo, hi = np.interp(grid, x1, y1), np.interp(grid, x2, y2)
+            a1.fill_between(grid, lo, hi, color=lk.fill, alpha=lk.alpha * 0.3, linewidth=0,
+                            gid=f"series:{names[0]}")
+    if waterfall and dx_step == 0 and len(names) > 1:
+        ax.set_yticks([])  # offsets make the Y values meaningless
+    _category_ticks(ax, data)
+    return handles
+
+
+def _baseline(y: np.ndarray, log: bool) -> float:
+    """Where areas and stems start: 0, or the smallest positive value on a log axis."""
+    if log:
+        pos = y[y > 0]
+        return float(pos.min()) if pos.size else 1.0
+    return 0.0
+
+
+def _draw_bubbles(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """Bubble: X Y scatter whose marker area follows a third column."""
+    size_col = bubble_size_column(spec)
+    x = _x_positions(data)
+    sizes = (data.values[size_col].to_numpy(dtype=float) if size_col in data.values
+             else np.ones(len(x)))
+    biggest = np.nanmax(np.abs(sizes)) if np.isfinite(sizes).any() else 1.0
+    area = (np.abs(np.nan_to_num(sizes)) / (biggest or 1.0)) * spec.style.bubble_size ** 2
+    handles = []
+    for i, name in _visible_series(data, spec):
+        look = _Look(spec, name, i)
+        y = data.values[name].to_numpy(dtype=float)
+        ok = np.isfinite(y) & np.isfinite(sizes)
+        ax.scatter(x[ok], y[ok], s=area[ok], color=look.fill, alpha=look.alpha * 0.6,
+                   edgecolors=look.marker_edge, linewidths=0.8, gid=f"series:{name}",
+                   zorder=2)
+        ax.figure._pgs_series_trans[name] = ax.transData
+        _draw_point_labels(ax, x, y, look, spec)
+        handles.append(Line2D([], [], linestyle="none", marker="o", markersize=8,
+                              markerfacecolor=look.fill, markeredgecolor=look.marker_edge,
+                              alpha=look.alpha * 0.8, label=look.label))
+    ax.margins(0.08)
     _category_ticks(ax, data)
     return handles
 
@@ -825,7 +969,9 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     horizontal = spec.chart_family == "Bar/Column" and spec.variant.endswith("Bar")
 
     # Axis titles
-    y_default = spec.y[0] if len(spec.y) == 1 else ""
+    size_col = bubble_size_column(spec)
+    ys = [y for y in spec.y if y != size_col]
+    y_default = ys[0] if len(ys) == 1 else ""
     if spec.chart_family == "Heatmap":
         y_default = heatmap_row_label(list(spec.y))
     agg = spec.transforms.get("aggregate", "none")
@@ -867,9 +1013,16 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             t = ax.set_title(s.title, loc=loc, pad=pad, **kw)
             t.set_gid("title")
 
-    # Axes
-    _apply_axis(ax, ax.xaxis, spec.x_axis, el.axis_x, "x", numeric=data.x_is_numeric or horizontal)
-    _apply_axis(ax, ax.yaxis, spec.y_axis, el.axis_y, "y", numeric=not horizontal)
+    # Axes (Log-Log / Semi-Log variants force a log scale on top of Format Axis)
+    from dataclasses import replace
+    log_x, log_y = LOG_VARIANTS.get(spec.variant, (False, False))
+    x_opts = replace(spec.x_axis, log_scale=True) if log_x else spec.x_axis
+    y_opts = replace(spec.y_axis, log_scale=True) if log_y else spec.y_axis
+    _apply_axis(ax, ax.xaxis, x_opts, el.axis_x, "x", numeric=data.x_is_numeric or horizontal)
+    _apply_axis(ax, ax.yaxis, y_opts, el.axis_y, "y", numeric=not horizontal)
+    ax2 = getattr(ax, "_pgs_y2", None)
+    if ax2 is not None:
+        _decorate_y2(ax, ax2, data, spec, log_y)
 
     # Gridlines
     if el.gridlines_minor_x or el.gridlines_minor_y:
@@ -909,6 +1062,33 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             leg.set_in_layout(False)
 
 
+def _decorate_y2(ax: Axes, ax2: Axes, data: PlotData, spec: ChartSpec, log_y: bool) -> None:
+    """The secondary (right) Y axis: its title, scale and look."""
+    from dataclasses import replace
+    s, el = spec.style, spec.elements
+    names = [n for _, n in _visible_series(data, spec)]
+    sec = secondary_series(spec, names)
+    ax2.spines["right"].set_visible(el.axis_y)
+    for side in ("top", "left", "bottom"):
+        ax2.spines[side].set_visible(False)
+    if el.axis_title_y:
+        label = s.y2label or (sec[0] if len(sec) == 1 else ", ".join(sec))
+        t = ax2.set_ylabel(label, **_text_kw(s.ylabel_font, s.ylabel_color, s.ylabel_bold,
+                                             s.ylabel_italic))
+        if s.ylabel_size:
+            t.set_fontsize(s.ylabel_size)
+        t.set_gid("axis_title_y2")
+    opts = replace(spec.y2_axis, log_scale=True) if log_y else spec.y2_axis
+    _apply_axis(ax2, ax2.yaxis, opts, el.axis_y, "y", numeric=True, spine="right")
+    ax2.grid(False)
+    # Keep the primary axes (legend, labels) on top; the plot background moves under both.
+    ax2.set_zorder(ax.get_zorder())
+    ax.set_zorder(ax2.get_zorder() + 1)
+    ax2.patch.set_visible(True)
+    ax2.patch.set_facecolor(ax.patch.get_facecolor())
+    ax.patch.set_visible(False)
+
+
 def _text_kw(font: str | None, color: str | None, bold: bool, italic: bool) -> dict:
     """Font settings of one piece of text; unset ones follow the chart's text."""
     kw = {"fontweight": "bold" if bold else "normal", "fontstyle": "italic" if italic else "normal"}
@@ -919,10 +1099,18 @@ def _text_kw(font: str | None, color: str | None, bold: bool, italic: bool) -> d
     return kw
 
 
-def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) -> None:
+class _PlainLogFormatter(mpl.ticker.LogFormatter):
+    """Log-axis labels as plain numbers: 0.01, 0.1, 1, 10, 200."""
+
+    def _num_to_string(self, x, vmin, vmax):  # noqa: ARG002 - matplotlib's signature
+        return f"{x:g}"
+
+
+def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool,
+                spine: str | None = None) -> None:
     if not visible:
         axis.set_visible(False)
-        ax.spines["bottom" if which == "x" else "left"].set_visible(False)
+        ax.spines[spine or ("bottom" if which == "x" else "left")].set_visible(False)
         return
     if opts.tick_label_size:
         ax.tick_params(axis=which, labelsize=opts.tick_label_size)
@@ -943,6 +1131,11 @@ def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) 
         return
     if opts.log_scale:
         (ax.set_xscale if which == "x" else ax.set_yscale)("log")
+        # Plain numbers (0.1, 200, 5000) rather than 2×10², with minor labels
+        # only when the axis spans few decades, as scientific plots do.
+        axis.set_major_formatter(_PlainLogFormatter(labelOnlyBase=False))
+        axis.set_minor_formatter(_PlainLogFormatter(labelOnlyBase=False,
+                                                    minor_thresholds=(1, 0.4)))
     if opts.minimum is not None or opts.maximum is not None:
         lo, hi = ax.get_xlim() if which == "x" else ax.get_ylim()
         if axis.get_inverted():
@@ -999,6 +1192,8 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
                              in_layout=False)  # a stray pen stroke must not squash the chart
             pen._pgs_kind = "stroke"  # drawings may run off the chart; labels may not
         elif a.kind == "point":
+            if a.coords == "data" and a.series in getattr(fig, "_pgs_series_trans", {}):
+                trans = fig._pgs_series_trans[a.series]  # Y2 axis or offset trace
             _draw_point_label(fig, ax, trans, a, gid, data, spec)
         elif a.kind == "text" and a.text:
             size = a.size or fs
@@ -1198,8 +1393,6 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
     """
     if not fig.axes:
         return None
-    ax = fig.axes[0]
-    to_px = ax.transData.transform
     x_pos = _x_positions(data)
     best: tuple[float, str, float, float] | None = None
     for _, name in _visible_series(data, spec):
@@ -1207,7 +1400,7 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
         ok = np.isfinite(y)
         if not ok.any():
             continue
-        px = to_px(np.column_stack([x_pos[ok], y[ok]]))
+        px = series_transform(fig, name).transform(np.column_stack([x_pos[ok], y[ok]]))
         d = np.hypot(px[:, 0] - x_px, px[:, 1] - y_px)
         j = int(np.argmin(d))
         if d[j] <= snap_px and (best is None or d[j] < best[0]):
@@ -1215,7 +1408,7 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
     if best is not None:
         return best[1], best[2], best[3]
     # Off the markers: read the value from the drawn line itself.
-    for line in ax.lines:
+    for line in [ln for a in fig.axes for ln in a.lines]:
         gid = line.get_gid() or ""
         if not gid.startswith("series:") or line.get_linestyle() in ("None", "none", ""):
             continue
@@ -1224,7 +1417,8 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
         ok = np.isfinite(xd) & np.isfinite(yd)
         if ok.sum() < 2:
             continue
-        pts = to_px(np.column_stack([xd[ok], yd[ok]]))
+        line_trans = line.get_transform()
+        pts = line_trans.transform(np.column_stack([xd[ok], yd[ok]]))
         # Project the mouse onto each segment of the polyline.
         a, b = pts[:-1], pts[1:]
         ab = b - a
@@ -1234,7 +1428,7 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
         d = np.hypot(proj[:, 0] - x_px, proj[:, 1] - y_px)
         k = int(np.argmin(d))
         if d[k] <= max_px and (best is None or d[k] < best[0]):
-            dx, dy = ax.transData.inverted().transform(proj[k])
+            dx, dy = line_trans.inverted().transform(proj[k])
             best = (float(d[k]), gid.split(":", 1)[1], float(dx), float(dy))
     return (best[1], best[2], best[3]) if best else None
 
@@ -1289,9 +1483,12 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
             except Exception:  # noqa: BLE001
                 pass
 
+    ax2 = secondary_axes(fig)
     leg = ax.get_legend()
     if leg is not None and inside(leg):
         return "legend"
+    if ax2 is not None and ax2.yaxis.label.get_text() and inside(ax2.yaxis.label):
+        return "axis_title_y2"
     for text in ax.texts:  # titles that were dragged to a spot of their own
         gid = text.get_gid() or ""
         if gid in ("title", "axis_title_x", "axis_title_y") and inside(text):
@@ -1304,6 +1501,26 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
     if ax.yaxis.label.get_text() and ax.yaxis.get_visible() and inside(ax.yaxis.label):
         return "axis_title_y"
 
+    for a in ([ax2] if ax2 is not None else []) + [ax]:  # the top axes first
+        found = _series_hit(fig, a, x_px, y_px)
+        if found:
+            return found
+
+    if ax.get_window_extent(renderer).contains(x_px, y_px):
+        return "plot_area"
+    axes_list = [(ax.xaxis, "x_axis"), (ax.yaxis, "y_axis")]
+    if ax2 is not None:
+        axes_list.append((ax2.yaxis, "y2_axis"))
+    for axis, gid in axes_list:
+        if axis.get_visible():
+            bb = axis.get_tightbbox(renderer)
+            if bb is not None and bb.contains(x_px, y_px):
+                return gid
+    return "chart_area"
+
+
+def _series_hit(fig: Figure, ax: Axes, x_px: float, y_px: float) -> str | None:
+    probe = _Probe(fig, ax, x_px, y_px)
     for artist in reversed(ax.lines):  # topmost first
         gid = artist.get_gid() or ""
         if gid.startswith(("series:", "trendline:", "errorbars:")):
@@ -1325,12 +1542,4 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
         gid = patch.get_gid() or ""
         if gid.startswith(("series:", "errorbars:")) and patch.contains_point((x_px, y_px)):
             return gid
-
-    if ax.get_window_extent(renderer).contains(x_px, y_px):
-        return "plot_area"
-    for axis, gid in ((ax.xaxis, "x_axis"), (ax.yaxis, "y_axis")):
-        if axis.get_visible():
-            bb = axis.get_tightbbox(renderer)
-            if bb is not None and bb.contains(x_px, y_px):
-                return gid
-    return "chart_area"
+    return None

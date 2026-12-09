@@ -18,6 +18,8 @@ def test_every_variant_renders(wide_df, family, variant):
     ax = fig.axes[0]
     if family == "Heatmap":
         assert len(fig.axes) == 2  # a colour scale instead of a legend
+    elif variant == "Bubble":
+        assert ax.collections  # one series, sized by the other: no legend needed
     else:
         assert ax.get_legend() is not None  # two series -> legend
     fig.canvas.draw()  # full draw catches layout errors
@@ -445,3 +447,101 @@ def test_callout_tail_joins_box_like_a_chat_bubble():
     for tail in tails:  # the tip ends at the ring, the base sits on (and just inside) the box
         xy = tail.get_xy()
         assert len(xy) >= 5
+
+
+def _peaks():
+    import numpy as np
+    import pandas as pd
+    x = np.linspace(200, 800, 61)
+    return pd.DataFrame({"x": x, "a": 0.2 + np.exp(-((x - 400) / 30) ** 2),
+                         "b": 50 + 40 * np.exp(-((x - 600) / 40) ** 2),
+                         "w": np.linspace(1, 10, 61)})
+
+
+def test_two_y_axes_puts_series_on_the_right():
+    import numpy as np
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Two Y Axes", x="x", y=["a", "b"])
+    fig = plotter.render(df, spec)
+    fig.canvas.draw()
+    ax, ax2 = fig.axes[0], plotter.secondary_axes(fig)
+    assert ax2 is not None and ax2.get_ylim()[1] > 80 and ax.get_ylim()[1] < 2
+    assert ax2.yaxis.label.get_text() == "b" and ax2.yaxis.label.get_gid() == "axis_title_y2"
+    assert {ln.get_gid() for ln in ax2.lines} == {"series:b"}
+    # Clicking the right-hand line or axis selects them
+    px, py = ax2.transData.transform((600, 90))
+    assert plotter.hit_test(fig, px, py) == "series:b"
+    bb = ax2.yaxis.get_tightbbox(fig._get_renderer())  # noqa: SLF001
+    assert plotter.hit_test(fig, bb.x0 + 2, (bb.y0 + bb.y1) / 2) in ("y2_axis", "axis_title_y2")
+    # The crosshair reads true values off the right-hand scale
+    data = plotter.prepare(df, spec)
+    hit = plotter.nearest_point(fig, px, py, data, spec)
+    assert hit[0] == "b" and abs(hit[1] - 600) < 1 and abs(hit[2] - 90) < 1
+    # Explicit choice instead of the variant's default
+    spec2 = ChartSpec(chart_family="Line", variant="Line", x="x", y=["a", "b"], secondary_y=["a"])
+    fig = plotter.render(df, spec2)
+    assert {ln.get_gid() for ln in plotter.secondary_axes(fig).lines} == {"series:a"}
+    assert np.isclose(plotter.series_transform(fig, "b").transform((0, 0)),
+                      fig.axes[0].transData.transform((0, 0))).all()
+
+
+def test_waterfall_offsets_traces_but_reads_true_values():
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Offset Lines (Waterfall)", x="x",
+                     y=["a", "b"])
+    spec.style.waterfall_offset = 100.0
+    fig = plotter.render(df, spec)
+    ax = fig.axes[0]
+    assert ax.get_ylim()[1] > 140  # the second trace sits 100 higher
+    assert list(ax.get_yticks()) == []
+    data = plotter.prepare(df, spec)
+    px, py = plotter.series_transform(fig, "b").transform((600, 90))
+    hit = plotter.nearest_point(fig, px, py, data, spec)
+    assert hit[0] == "b" and abs(hit[2] - 90) < 1  # not 190
+
+
+@pytest.mark.parametrize("variant", ["Stem (Drop Lines)", "Stem with Markers"])
+def test_stem_draws_drop_lines(variant):
+    from matplotlib.collections import LineCollection
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant=variant, x="x", y=["a", "b"])
+    ax = plotter.render(df, spec).axes[0]
+    stems = [c for c in ax.collections if isinstance(c, LineCollection)
+             and c.get_gid() == "series:a"]
+    assert stems and len(stems[0].get_segments()) == 61
+    assert len(ax.get_legend().get_lines()) == 2
+
+
+def test_area_fills_under_each_curve_and_range_between_two():
+    from matplotlib.collections import PolyCollection
+    df = _peaks()
+    for variant, n in (("Area", 2), ("Range Area (Between Two Series)", 1)):
+        spec = ChartSpec(chart_family="Line", variant=variant, x="x", y=["a", "b"])
+        ax = plotter.render(df, spec).axes[0]
+        fills = [c for c in ax.collections if isinstance(c, PolyCollection)]
+        assert len(fills) == n, variant
+
+
+def test_bubble_size_from_z_or_last_series():
+    import numpy as np
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Bubble", x="x", y=["a", "w"])
+    ax = plotter.render(df, spec).axes[0]
+    sc = [c for c in ax.collections if c.get_gid() == "series:a"]
+    sizes = sc[0].get_sizes()
+    assert len(sc) == 1 and np.isclose(sizes.max(), spec.style.bubble_size ** 2)
+    assert sizes[0] < sizes[-1]  # w grows along x
+    assert not [c for c in ax.collections if c.get_gid() == "series:w"]
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Bubble", x="x", y=["a", "b"], z="w")
+    ax = plotter.render(df, spec).axes[0]
+    assert {c.get_gid() for c in ax.collections} >= {"series:a", "series:b"}
+
+
+@pytest.mark.parametrize("variant,xlog,ylog", [("Log-Log", True, True),
+                                               ("Semi-Log (Log Y)", False, True),
+                                               ("Semi-Log (Log X)", True, False)])
+def test_log_variants(variant, xlog, ylog):
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant=variant, x="x", y=["a"])
+    ax = plotter.render(df, spec).axes[0]
+    assert (ax.get_xscale() == "log") == xlog and (ax.get_yscale() == "log") == ylog

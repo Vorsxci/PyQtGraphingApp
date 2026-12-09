@@ -104,11 +104,13 @@ NONE = "(none)"
 #: Name before the rename to PubliGraph Studio; its data folder (AutoRecover) is kept.
 LEGACY_APP_NAME = "PubliGraph Suite"
 ROW_INDEX = "(row number)"
+LAST_SERIES = "(last series)"
 
 ELEMENT_NAMES = {
     "chart_area": "Chart Area", "plot_area": "Plot Area", "title": "Chart Title",
     "axis_title_x": "Horizontal Axis Title", "axis_title_y": "Vertical Axis Title",
     "x_axis": "Horizontal Axis", "y_axis": "Vertical Axis", "legend": "Legend",
+    "y2_axis": "Secondary Vertical Axis", "axis_title_y2": "Secondary Vertical Axis Title",
 }
 
 
@@ -532,6 +534,13 @@ class MainWindow(QMainWindow):
         form.addRow("X values", self.x_combo)
         form.addRow("Series (Y)", self.y_list)
         form.addRow("Group by", self.group_combo)
+        # Bubble charts only: the column that sets bubble size.
+        self.z_combo = QComboBox()
+        self.z_combo.currentTextChanged.connect(self._mapping_changed)
+        self.z_label = QLabel("Bubble size")
+        form.addRow(self.z_label, self.z_combo)
+        self.z_label.setVisible(False)
+        self.z_combo.setVisible(False)
         hint = QLabel("Ctrl/Shift-click to pick several series.")
         hint.setWordWrap(True)
         hint.setEnabled(False)  # greyed in light and dark mode
@@ -782,6 +791,8 @@ class MainWindow(QMainWindow):
         self.x_combo.addItems([ROW_INDEX, *cols])
         self.group_combo.clear()
         self.group_combo.addItems([NONE, *cols])
+        self.z_combo.clear()
+        self.z_combo.addItems([LAST_SERIES, *numeric_columns(df)])
         self.y_list.clear()
         for c in numeric_columns(df):
             self.y_list.addItem(QListWidgetItem(c))
@@ -870,6 +881,8 @@ class MainWindow(QMainWindow):
                    y, None if group in ("", NONE) else group)
         if mapping != (s.dataset_key, s.x, s.y, s.group) and not self._confirm_annotations():
             return
+        z = self.z_combo.currentText()
+        s.z = None if z in ("", LAST_SERIES) else z
         s.dataset_key = self.dataset_combo.currentText() or None
         s.x = None if x in ("", ROW_INDEX) else x
         s.y = y
@@ -940,6 +953,9 @@ class MainWindow(QMainWindow):
 
     def _update_chart_label(self) -> None:
         self.chart_label.setText(f"{self.spec.chart_family} › {self.spec.variant}")
+        bubble = self.spec.variant == "Bubble"
+        self.z_label.setVisible(bubble)
+        self.z_combo.setVisible(bubble)
 
     # -- Add Chart Element menu ---------------------------------------------
 
@@ -1209,9 +1225,9 @@ class MainWindow(QMainWindow):
                 del s.annotations[i]
         elif target == "title":
             el.chart_title = False
-        elif target in ("axis_title_x", "axis_title_y"):
-            setattr(el, target, False)
-        elif target in ("x_axis", "y_axis"):
+        elif target in ("axis_title_x", "axis_title_y", "axis_title_y2"):
+            setattr(el, target[:12], False)
+        elif target in ("x_axis", "y_axis", "y2_axis"):
             setattr(el, "axis_" + target[0], False)
         elif target == "legend":
             el.legend = "none"
@@ -1477,6 +1493,7 @@ class MainWindow(QMainWindow):
                 self._populate_columns(key)
             self.x_combo.setCurrentText(s.x or ROW_INDEX)
             self.group_combo.setCurrentText(s.group or NONE)
+            self.z_combo.setCurrentText(s.z or LAST_SERIES)
             for i in range(self.y_list.count()):
                 item = self.y_list.item(i)
                 item.setSelected(item.text() in s.y)
@@ -1901,7 +1918,7 @@ class MainWindow(QMainWindow):
         self.canvas.draw_idle()
         self._record_state()
         context = (id(spec), tuple(data.values.columns), tuple(map(str, df.columns)),
-                   tuple(a.kind for a in spec.annotations))
+                   tuple(a.kind for a in spec.annotations), spec.variant, tuple(spec.secondary_y))
         if context != self._pane_context:  # only rebuild the pane when its choices change
             self._pane_context = context
             self.format_pane.set_context(spec, list(data.values.columns), list(map(str, df.columns)))

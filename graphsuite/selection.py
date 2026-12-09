@@ -117,6 +117,11 @@ class SelectionController:
             if target in ("x_axis", "y_axis"):
                 axis = ax.xaxis if target == "x_axis" else ax.yaxis
                 return axis.get_tightbbox(r) if axis.get_visible() else None
+            ax2 = getattr(ax, "_pgs_y2", None)
+            if ax2 is not None and target == "y2_axis":
+                return ax2.yaxis.get_tightbbox(r) if ax2.yaxis.get_visible() else None
+            if ax2 is not None and target == "axis_title_y2" and ax2.yaxis.label.get_text():
+                return ax2.yaxis.label.get_window_extent(r)
             a = self._annotation(target)
             if a is not None:
                 return self._annotation_bbox(target, a)

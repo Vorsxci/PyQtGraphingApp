@@ -30,7 +30,9 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Line",
         "Line with Markers",
         "Step",
+        "Area",
         "Stacked Area",
+        "Range Area (Between Two Series)",
     ],
     "X Y (Scatter)": [
         "Scatter",
@@ -38,6 +40,14 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Scatter with Smooth Lines",
         "Scatter with Straight Lines and Markers",
         "Scatter with Straight Lines",
+        "Stem (Drop Lines)",
+        "Stem with Markers",
+        "Offset Lines (Waterfall)",
+        "Bubble",
+        "Two Y Axes",
+        "Log-Log",
+        "Semi-Log (Log Y)",
+        "Semi-Log (Log X)",
     ],
     "Bar/Column": [
         "Clustered Column",
@@ -177,6 +187,10 @@ class StyleOptions:
     xlabel_xy: list[float] | None = None  # centre of the horizontal axis title
     ylabel_xy: list[float] | None = None  # centre of the vertical axis title
     plot_rect: list[float] | None = None  # plot area [left, bottom, width, height]
+    y2label: str = ""  # secondary (right) axis title; empty -> its series' name(s)
+    waterfall_offset: float | None = None  # Offset Lines: Y step between series; None = auto
+    waterfall_shift: float = 0.0  # Offset Lines: X step between series (cascade)
+    bubble_size: float = 28.0  # Bubble: diameter (pt) of the largest bubble
     inverted: bool = False  # high contrast: black background, white text (greys flipped)
     background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
     plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)
@@ -331,14 +345,15 @@ class ChartSpec:
     x: str | None = None
     y: list[str] = field(default_factory=list)
     group: str | None = None
-    z: str | None = None  # reserved for Surface / colour encodings
-    secondary_y: list[str] = field(default_factory=list)  # reserved for Y2 axis
+    z: str | None = None  # Bubble size column (None = the last Y column)
+    secondary_y: list[str] = field(default_factory=list)  # series on the right (Y2) axis
     transforms: dict[str, Any] = field(default_factory=dict)
     overlays: list[dict[str, Any]] = field(default_factory=list)  # reserved
     style: StyleOptions = field(default_factory=StyleOptions)
     elements: ChartElements = field(default_factory=ChartElements)
     x_axis: AxisOptions = field(default_factory=AxisOptions)
     y_axis: AxisOptions = field(default_factory=AxisOptions)
+    y2_axis: AxisOptions = field(default_factory=AxisOptions)  # secondary (right) axis
     series: dict[str, SeriesStyle] = field(default_factory=dict)
     annotations: list[Annotation] = field(default_factory=list)
 
@@ -359,7 +374,8 @@ class ChartSpec:
     def from_dict(cls, data: dict[str, Any]) -> "ChartSpec":
         kwargs = _filter(cls, data)
         for name, sub in (("style", StyleOptions), ("elements", ChartElements),
-                          ("x_axis", AxisOptions), ("y_axis", AxisOptions)):
+                          ("x_axis", AxisOptions), ("y_axis", AxisOptions),
+                          ("y2_axis", AxisOptions)):
             if isinstance(kwargs.get(name), dict):
                 kwargs[name] = sub(**_filter(sub, kwargs[name]))
         if isinstance(kwargs.get("series"), dict):
@@ -414,7 +430,7 @@ class ChartSpec:
             for label, col in [("X", self.x), ("Group", self.group), ("Z", self.z)]:
                 if col and col not in cols:
                     problems.append(f"{label} column '{col}' is not in the dataset.")
-            for col in [*self.y, *self.secondary_y]:
+            for col in self.y:
                 if col not in cols:
                     problems.append(f"Y column '{col}' is not in the dataset.")
                 elif agg != "count" and not pd.api.types.is_numeric_dtype(df[col]):

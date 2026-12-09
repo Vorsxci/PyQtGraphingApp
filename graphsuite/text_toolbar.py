@@ -48,7 +48,7 @@ def text_props(spec, target: str | None, auto_size: float | None = None) -> dict
         return {"font": attr(s, "title_font", s.font_family), "size": attr(s, "title_size", fs * 1.2),
                 "bold": attr(s, "title_bold"), "italic": attr(s, "title_italic"),
                 "color": attr(s, "title_color", None), "align": attr(s, "title_loc")}
-    if target in ("axis_title_x", "axis_title_y"):
+    if target in ("axis_title_x", "axis_title_y", "axis_title_y2"):
         p = "xlabel" if target.endswith("x") else "ylabel"
         return {"font": attr(s, f"{p}_font", s.font_family), "size": attr(s, f"{p}_size", fs),
                 "bold": attr(s, f"{p}_bold"), "italic": attr(s, f"{p}_italic"),
