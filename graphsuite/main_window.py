@@ -264,12 +264,12 @@ class MainWindow(QMainWindow):
         self.figure = Figure(figsize=(6.4, 4.0), dpi=100)
         self.canvas = ChartCanvas(self.figure)
         self.chart_frame = ChartFrame(self.canvas)
-        # Transparent ("No Fill") chart areas show a checkerboard, like image editors.
-        from PyQt6.QtGui import QBrush, QPalette
+        # A "No Fill" chart area shows white behind it on screen, for contrast
+        # (exports and copies stay transparent).
+        from PyQt6.QtGui import QBrush, QColor, QPalette
 
-        from .widgets import checkerboard
         pal = self.canvas.palette()
-        pal.setBrush(QPalette.ColorRole.Window, QBrush(checkerboard(16, 8)))
+        pal.setBrush(QPalette.ColorRole.Window, QBrush(QColor("#ffffff")))
         self.canvas.setPalette(pal)
         self.canvas.setAutoFillBackground(True)
         self.canvas.setToolTip("Click any part of the chart to format it")
@@ -1768,7 +1768,9 @@ class MainWindow(QMainWindow):
         import io
 
         from PyQt6.QtCore import QMimeData
-        from PyQt6.QtGui import QGuiApplication, QImage
+        from PyQt6.QtGui import QGuiApplication
+
+        from .widgets import put_picture_on_mime
 
         key = self.dataset_combo.currentText()
         if key not in self.registry or self.last_data is None:
@@ -1779,8 +1781,7 @@ class MainWindow(QMainWindow):
         plotter.export(self.registry.get(key), self.current_spec(), buf, dpi=dpi, fmt="png")
         png = buf.getvalue()
         mime = QMimeData()
-        mime.setData("image/png", png)  # keeps transparency for apps that read PNG
-        mime.setImageData(QImage.fromData(png, "PNG"))
+        put_picture_on_mime(mime, png)  # PNG formats keep a "No Fill" background transparent
         QGuiApplication.clipboard().setMimeData(mime)
         self.render_label.setText(f"Copied the graph as a picture ({dpi} dpi)")
         return True

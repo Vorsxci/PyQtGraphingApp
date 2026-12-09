@@ -139,3 +139,25 @@ class ColorButton(QToolButton):
         shown = self._color or self._auto_color
         self.setIcon(swatch_icon(shown))
         self.setText("No Fill" if self._color == "none" else (self._color or "Automatic"))
+
+
+#: Windows clipboard format "PNG" (what Office, Paint.NET, GIMP and browsers
+#: read for pictures with transparency). Qt maps this MIME name to it.
+WINDOWS_PNG_MIME = 'application/x-qt-windows-mime;value="PNG"'
+
+
+def put_picture_on_mime(mime, png: bytes) -> None:
+    """Add a PNG picture to ``mime`` so other apps keep its transparency.
+
+    The plain bitmap that Qt adds for ``setImageData`` loses the alpha channel
+    in many Windows apps (a "No Fill" background comes out white or black), so
+    the PNG bytes go on the clipboard too, as ``image/png`` and as the Windows
+    "PNG" format, which apps prefer when it is there.
+    """
+    from PyQt6.QtCore import QByteArray
+    from PyQt6.QtGui import QImage
+
+    data = QByteArray(png)
+    mime.setData("image/png", data)
+    mime.setData(WINDOWS_PNG_MIME, data)
+    mime.setImageData(QImage.fromData(png, "PNG"))

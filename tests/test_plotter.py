@@ -278,3 +278,37 @@ def test_error_band_and_bar_styles():
             and c.get_gid() == "errorbars:y"]
     assert bars and bars[0].get_linewidth()[0] == 2.5
     assert tuple(bars[0].get_color()[0][:3]) == (1.0, 0.0, 0.0)
+
+
+def test_error_bar_ends_and_transparency():
+    import pandas as pd
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7], "sd": [1.0, 1, 1]})
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Straight Lines", x="t", y=["y"])
+    spec.elements.error_bars = "custom"
+    st = spec.series_style("y")
+    st.error_column = "sd"
+    st.error_transparency = 0.5
+    st.error_dash = "dot"
+
+    def caps():
+        ax = plotter.render(df, spec).axes[0]
+        bars = [c for c in ax.collections if c.get_gid() == "errorbars:y"]
+        ends = [ln for ln in ax.lines if ln.get_gid() == "errorbars:y"]
+        return bars, ends
+
+    bars, ends = caps()
+    assert abs(bars[0].get_alpha() - 0.5) < 1e-6
+    assert {ln.get_marker() for ln in ends} == {"_"}  # Excel's cap
+    assert bars[0].get_capstyle() == "butt"  # dots of a dotted bar don't change
+    st.error_end = "arrow"
+    _, ends = caps()
+    assert {ln.get_marker() for ln in ends} == {"^", "v"}
+    st.error_end = "round"
+    _, ends = caps()
+    assert {ln.get_marker() for ln in ends} == {"o"}
+    st.error_end = "none"
+    _, ends = caps()
+    assert not ends or all(ln.get_markersize() == 0 for ln in ends)
