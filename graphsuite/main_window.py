@@ -27,7 +27,7 @@ import pandas as pd
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PyQt6.QtCore import QSettings, QSize, Qt, QTimer
-from PyQt6.QtGui import QAction, QActionGroup, QCursor, QKeySequence
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -476,6 +476,13 @@ class MainWindow(QMainWindow):
         chart_menu.addAction(self.act_chart_type)
         chart_menu.addMenu(self.elements_menu).setText("Add Chart Element")
         chart_menu.addAction(self.act_format)
+        self.act_invert = QAction("Invert Colors (High Contrast)", self, checkable=True)
+        self.act_invert.setToolTip("Black background with white text, axes and gridlines, for "
+                                   "presentations that ask for dark, high-contrast graphs. "
+                                   "Click again for white.")
+        set_icon(self.act_invert, "dark_theme")
+        self.act_invert.triggered.connect(self.set_inverted)
+        chart_menu.addAction(self.act_invert)
         chart_menu.addSeparator()
         # formerly the "Summarize" panel
         self.agg_menu = chart_menu.addMenu("Combine Repeated X Values")
@@ -1005,6 +1012,11 @@ class MainWindow(QMainWindow):
             labels = axis.get_ticklabels()
             auto = float(labels[0].get_fontsize()) if labels else None
         self.text_bar.show_props(text_props(self.spec, target, auto))
+
+    def set_inverted(self, on: bool) -> None:
+        """Chart › Invert Colors: black background / white text, or back to white."""
+        self.spec.style.inverted = bool(on)
+        self.render()
 
     def text_format_changed(self) -> None:
         """The Font toolbar changed the selected text: redraw and update the pane."""
@@ -1747,6 +1759,11 @@ class MainWindow(QMainWindow):
             return
         self.last_data = data
         self.selection.redraw()  # the selection box follows the redrawn element
+        self.act_invert.setChecked(spec.style.inverted)
+        # what shows behind a "No Fill" chart: white, or black for an inverted one
+        pal = self.canvas.palette()
+        pal.setColor(QPalette.ColorRole.Window, QColor("#000000" if spec.style.inverted else "#ffffff"))
+        self.canvas.setPalette(pal)
         self.refresh_text_bar(self.selection.target)
         self._generation += 1
         self.nav_toolbar.update()  # old zoom history belongs to the previous drawing

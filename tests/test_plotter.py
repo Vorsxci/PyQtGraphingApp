@@ -373,3 +373,29 @@ def test_axis_line_color_and_width():
     tick = ax.xaxis.get_major_ticks()[0]
     assert to_hex(tick.tick1line.get_color()) == "#ffffff"
     assert to_hex(ax.spines["left"].get_edgecolor()) != "#ffffff"  # each axis on its own
+
+
+def test_invert_colors_makes_a_black_chart_with_white_text():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import Annotation, ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["y"])
+    spec.style.title = "Growth"
+    spec.annotations.append(Annotation(kind="text", x=0.2, y=0.8, coords="figure", text="Note", box=True))
+    spec.style.inverted = True
+    fig = plotter.render(df, spec)
+    ax = fig.axes[0]
+    assert to_hex(fig.get_facecolor()) == "#000000" and to_hex(ax.get_facecolor()) == "#000000"
+    assert to_hex(ax.title.get_color()) == "#ffffff"
+    assert to_hex(ax.xaxis.label.get_color()) == "#ffffff"
+    assert to_hex(ax.spines["left"].get_edgecolor()) == "#ffffff"
+    fig.canvas.draw()  # ticks made at draw time are white too
+    assert to_hex(ax.yaxis.get_ticklabels()[0].get_color()) == "#ffffff"
+    line = [ln for ln in ax.lines if ln.get_gid() == "series:y"][0]
+    assert to_hex(line.get_color()) == plotter.palette_colors(spec.style.palette)[0].lower()  # colours kept
+    note = [t for t in ax.texts if t.get_gid() == "annotation:0"][0]
+    assert to_hex(note.get_color()) == "#ffffff"
+    assert to_hex(note.get_bbox_patch().get_facecolor()) == "#000000"

@@ -169,6 +169,7 @@ class StyleOptions:
     xlabel_xy: list[float] | None = None  # centre of the horizontal axis title
     ylabel_xy: list[float] | None = None  # centre of the vertical axis title
     plot_rect: list[float] | None = None  # plot area [left, bottom, width, height]
+    inverted: bool = False  # high contrast: black background, white text (greys flipped)
     background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
     plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)
     figure_width_in: float = 6.4
