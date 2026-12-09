@@ -28,6 +28,7 @@ a = Analysis(
         "PIL.JpegImagePlugin",
         "PIL.PngImagePlugin",
         "graphsuite.sif_reader",  # imported only when a .sif file is opened
+        "mpl_toolkits.mplot3d",  # 3D charts: matplotlib loads it only on demand
     ],
     excludes=[
         # Not used; keeps the build smaller and avoids Qt binding clashes.

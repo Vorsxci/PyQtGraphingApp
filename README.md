@@ -194,6 +194,7 @@ Sample files in `examples/`:
 - **Polar**: Polar Line and Polar Scatter (X = angle in degrees), Radar and Filled Radar (X values are the spokes, each series an outline)
 - **Ternary**: Ternary Scatter / Line; the first three series are components A (top), B (bottom left), C (bottom right), any total; *Group by* colours the points
 - **Energy Diagram**: Energy Levels with straight or curved dashed connectors; X = states (R, TS1, INT…), each series one pathway, values labelled
+- **3D**: 3D Surface (with colour scale) and 3D Wireframe (each series one row of the grid like Heatmap, numeric series names such as 10, 20, 30 min become the Y axis; or X, one series and a *Z values* column as long data), 3D Scatter and 3D Line (X, Y and the *Z values* column, or the last series as Z). Drag the chart to turn it; the view is saved with the graph (undoable) and used for copies and exports
 - **Method Comparison**: Parity Plot (y = x line, R² and RMSE per series, square axes) and Bland-Altman (mean vs difference, bias and ±1.96 SD limits); X = reference method
 - **Statistical**: Histogram, Histogram with Density Curve (KDE), Box and Whisker (Tukey 1.5 IQR, outliers, mean marker, optional data points), Violin (with a slim box inside), Raincloud (half violin, box and jittered points). Each selected series is one group; with *Group by*, the first series is split per group. Bins, points and mean marker are in Format Chart Area
 
@@ -205,7 +206,7 @@ both/plus/minus, with or without caps), major/minor gridlines, legend
 (right/top/left/bottom/inside), trendlines (linear, exponential, logarithmic,
 polynomial, power, moving average; optional equation and R²).
 
-Planned next: curve fitting with confidence bands, peak deconvolution, 3D, multi-CSV merge,
+Planned next: curve fitting with confidence bands, peak deconvolution, multi-CSV merge,
 rolling statistics and outlier detection (z-score / IQR).
 
 ## Architecture

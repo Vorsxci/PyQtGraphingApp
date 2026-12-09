@@ -830,3 +830,21 @@ def test_secondary_axis_and_bubble_size_in_the_ui(window):
     w.render()
     assert w.render_label.text().startswith("Rendered"), w.render_label.text()
     w._dirty = False
+
+
+def test_turning_a_3d_chart_keeps_the_view(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.set_chart_type("3D", "3D Surface")
+    assert w.render_label.text().startswith("Rendered"), w.render_label.text()
+    assert not w.z_combo.isHidden() and w.z_label.text() == "Z values"
+    ax = w.figure.axes[0]
+    ax.figure.canvas.draw()
+    x, y = ax.transAxes.transform((0.5, 0.5))
+    _fire(w, "button_press_event", (x, y))
+    ax.view_init(elev=55, azim=30)  # what dragging the mouse does
+    _fire(w, "button_release_event", (x, y))
+    assert (w.spec.style.view_elev, w.spec.style.view_azim) == (55, 30)
+    w.undo()
+    assert w.spec.style.view_elev == 25.0
+    w._dirty = False

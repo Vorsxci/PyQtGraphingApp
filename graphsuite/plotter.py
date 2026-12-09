@@ -85,12 +85,14 @@ STEM_VARIANTS = ("Stem (Drop Lines)", "Stem with Markers")
 WATERFALL = "Offset Lines (Waterfall)"
 PANELS = "Stacked Panels (Shared X)"
 #: Charts without ordinary X/Y axes: only their title and legend are decorated.
-FREE_FORM = ("Polar", "Ternary")
+FREE_FORM = ("Polar", "Ternary", "3D")
 
 
 def bubble_size_column(spec: ChartSpec) -> str | None:
-    """Bubble charts: the column that sets bubble size (Z, else the last Y column)."""
-    if spec.variant != "Bubble":
+    """Bubble charts: the column that sets bubble size (Z, else the last Y column).
+    3D Scatter / 3D Line: the Z column, chosen the same way."""
+    if spec.variant not in ("Bubble", "3D Scatter", "3D Line") and not (
+            spec.chart_family == "3D" and spec.z):
         return None
     if spec.z:
         return spec.z
@@ -265,7 +267,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         fig.clear()
         fig.set_facecolor(spec.style.background)
         fig.patch.set_gid("chart_area")
-        ax = fig.add_subplot(111, projection="polar" if spec.chart_family == "Polar" else None)
+        projection = {"Polar": "polar", "3D": "3d"}.get(spec.chart_family)
+        ax = fig.add_subplot(111, projection=projection)
         ax.set_facecolor(spec.style.plot_background)
         ax.patch.set_gid("plot_area")
         fig._pgs_series_trans = {}
@@ -292,6 +295,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             handles = _draw_energy(ax, data, spec)
         elif spec.chart_family == "Method Comparison":
             handles = _draw_comparison(ax, data, spec)
+        elif spec.chart_family == "3D":
+            handles = _draw_3d(ax, data, spec)
         else:  # validate() already rejects this; keep a clear message anyway
             raise ValueError(f"{spec.chart_family} charts are not implemented yet.")
         _decorate(ax, data, spec, handles)
@@ -1021,6 +1026,79 @@ def _draw_comparison(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
                             xytext=(-3, 2), textcoords="offset points", ha="right", va="bottom",
                             fontsize=fs * 0.75, color=look.color)
     ax.axhline(0, color="#999999", linewidth=0.6)
+    return handles
+
+
+# -- 3D ------------------------------------------------------------------------------
+
+
+def _numeric_or_index(labels) -> np.ndarray:
+    """Series names as Y positions when they are numbers (e.g. 10, 20, 30 min), else 0, 1, 2."""
+    vals = pd.to_numeric(pd.Index(labels), errors="coerce")
+    return vals.to_numpy(dtype=float) if not np.isnan(vals).any() else np.arange(len(labels), dtype=float)
+
+
+def _draw_3d(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    s = spec.style
+    ax.view_init(elev=s.view_elev, azim=s.view_azim)
+    fs = s.font_size
+    x = _x_positions(data).astype(float)
+    z_col = bubble_size_column(spec)
+    shown = _visible_series(data, spec)
+    handles = []
+    if spec.variant in ("3D Surface", "3D Wireframe"):
+        if z_col and z_col in data.values and len(shown) == 1:
+            # long data: X, one Y and Z -> grid
+            ycol = shown[0][1]
+            frame = data.values.reset_index()
+            grid = frame.pivot_table(index=ycol, columns=frame.columns[0], values=z_col)
+            X, Y = np.meshgrid(grid.columns.to_numpy(dtype=float), grid.index.to_numpy(dtype=float))
+            Z = grid.to_numpy(dtype=float)
+            ylab, zlab = ycol, z_col
+        else:
+            names = [n for _, n in shown]
+            Z = data.values[names].to_numpy(dtype=float).T
+            X, Y = np.meshgrid(x, _numeric_or_index(names))
+            ylab = "Series" if len(names) > 1 else (names[0] if names else "")
+            zlab = s.color_scale_label or "Value"
+        if spec.variant == "3D Surface":
+            surf = ax.plot_surface(X, Y, np.ma.masked_invalid(Z), cmap=s.colormap if s.colormap in mpl.colormaps else "viridis",
+                                   linewidth=0, antialiased=True, alpha=0.95, gid="series:surface")
+            if spec.elements.color_scale:
+                cb = ax.figure.colorbar(surf, ax=ax, shrink=0.6, pad=0.1)
+                cb.ax.set_gid("color_scale")
+        else:
+            ax.plot_wireframe(X, Y, np.ma.masked_invalid(Z), color=_Look(spec, "surface", 0).color,
+                              linewidth=0.6, gid="series:surface")
+    else:
+        names = [n for _, n in shown]
+        if z_col and z_col in data.values:
+            z = data.values[z_col].to_numpy(dtype=float)
+            ys = names
+        else:  # no Z column chosen: the last series is Z
+            z = data.values[names[-1]].to_numpy(dtype=float) if len(names) > 1 else np.zeros(len(x))
+            ys = names[:-1] if len(names) > 1 else names
+        for i, name in enumerate(ys):
+            look = _Look(spec, name, i)
+            y = data.values[name].to_numpy(dtype=float)
+            ok = np.isfinite(y) & np.isfinite(z)
+            gid = f"series:{name}"
+            if spec.variant == "3D Line":
+                ax.plot(x[ok], y[ok], z[ok], gid=gid, **look.line_kw())
+            ax.scatter(x[ok], y[ok], z[ok], color=look.marker_fill, edgecolors=look.marker_edge,
+                       s=look.marker_size ** 2, alpha=look.alpha, depthshade=True, gid=gid)
+            handles.append(Line2D([], [], linestyle="none", marker="o", color=look.marker_fill,
+                                  label=look.label))
+        ylab = ys[0] if len(ys) == 1 else "Y"
+        zlab = z_col or (names[-1] if len(names) > 1 else "Z")
+    el = spec.elements
+    labels = ((ax.set_xlabel, s.xlabel or data.x_label, "axis_title_x", el.axis_title_x),
+              (ax.set_ylabel, s.ylabel or ylab, "axis_title_y", el.axis_title_y),
+              (ax.set_zlabel, s.y2label or zlab, "axis_title_z", el.axis_title_y))
+    for setter, text, gid, on in labels:
+        if on:
+            setter(text, fontsize=s.xlabel_size or fs).set_gid(gid)
+    ax.tick_params(labelsize=fs * 0.8)
     return handles
 
 
@@ -1844,7 +1922,7 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
     the value off the drawn curve (straight or smoothed) within ``max_px``.
     Returns ``(series, x, y)`` in data coordinates, or ``None``.
     """
-    if not fig.axes or spec.chart_family in ("Statistical", "Ternary") or \
+    if not fig.axes or spec.chart_family in ("Statistical", "Ternary", "3D") or \
             spec.variant == "Bland-Altman":
         return None  # no single curve to read a value from
     x_pos = _x_positions(data)

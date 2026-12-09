@@ -69,6 +69,12 @@ def self_test(csv_path: str, out_dir: str) -> int:
         heat.chart_family, heat.variant = "Heatmap", "Heatmap"
         plotter.export(df, heat, str(out / "heatmap.png"), dpi=100)
         log.append("heatmap + sif reader ok")
+        for family, variant in (("3D", "3D Surface"), ("Polar", "Radar"),
+                                ("Statistical", "Violin")):
+            other = spec.copy()
+            other.chart_family, other.variant = family, variant
+            plotter.export(df, other, str(out / f"{family.lower()}.png"), dpi=80)
+        log.append("3D, polar and statistical charts ok")
         log.append(f"copy graph: {w.copy_graph()}")
         w.sheets.setCurrentIndex(w.FIGURE_SHEET)
         item = w.figure_tab.add_graph(w.graphs[0].uid)

@@ -19,6 +19,8 @@ def test_every_variant_renders(wide_df, family, variant):
     ax = fig.axes[0]
     if family == "Heatmap":
         assert len(fig.axes) == 2  # a colour scale instead of a legend
+    elif family == "3D":
+        assert ax.name == "3d"
     elif family == "Ternary":
         assert any(ln.get_gid() == "series:north" for ln in ax.lines)  # one set of points
     elif variant == "Stacked Panels (Shared X)":
@@ -613,3 +615,28 @@ def test_radar_spokes_are_the_x_values(variant):
     assert [t.get_text() for t in ax.get_xticklabels()] == ["a", "b", "c", "d", "e"]
     outline = [ln for ln in ax.lines if ln.get_gid() == "series:s1" and len(ln.get_xdata()) == 6]
     assert outline  # closed back to the first spoke
+
+
+def test_3d_charts_follow_the_saved_view_and_z_column():
+    import numpy as np
+    import pandas as pd
+    t = np.linspace(0, 10, 30)
+    df = pd.DataFrame({"x": np.cos(t), "y": np.sin(t), "z": t, "w": t * 2})
+    spec = ChartSpec(chart_family="3D", variant="3D Scatter", x="x", y=["y"], z="z")
+    spec.style.view_elev, spec.style.view_azim = 40.0, 10.0
+    ax = plotter.render(df, spec).axes[0]
+    assert (ax.elev, ax.azim) == (40.0, 10.0) and ax.get_zlabel() == "z"
+    assert ax.get_zlim()[1] >= 10
+    # Without a Z column the last series is Z
+    spec = ChartSpec(chart_family="3D", variant="3D Line", x="x", y=["y", "w"])
+    ax = plotter.render(df, spec).axes[0]
+    assert ax.get_zlabel() == "w" and ax.get_zlim()[1] >= 20
+    # Surface from one Y column per row (like Heatmap), or from long X, Y, Z data
+    wide = pd.DataFrame({"x": [1.0, 2, 3], "10": [1.0, 2, 3], "20": [2.0, 3, 4]})
+    ax = plotter.render(wide, ChartSpec(chart_family="3D", variant="3D Surface", x="x",
+                                        y=["10", "20"])).axes[0]
+    assert ax.get_ylim()[1] >= 20  # numeric series names become Y positions
+    long = pd.DataFrame([(a, b, a * b) for a in range(4) for b in range(3)], columns=list("abc"))
+    ax = plotter.render(long, ChartSpec(chart_family="3D", variant="3D Wireframe", x="a",
+                                        y=["b"], z="c")).axes[0]
+    assert ax.get_zlabel() == "c"

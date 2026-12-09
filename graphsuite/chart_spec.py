@@ -89,6 +89,14 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Energy Levels",
         "Energy Levels (Curved Connectors)",
     ],
+    # Surface/Wireframe: each Y column is one row of the grid (like Heatmap), or
+    # X, one Y and a Z column as long data. Scatter/Line: X, Y and Z columns.
+    "3D": [
+        "3D Surface",
+        "3D Wireframe",
+        "3D Scatter",
+        "3D Line",
+    ],
     # X = reference / method 1, each Y = predicted / method 2.
     "Method Comparison": [
         "Parity Plot",
@@ -222,6 +230,8 @@ class StyleOptions:
     waterfall_offset: float | None = None  # Offset Lines: Y step between series; None = auto
     waterfall_shift: float = 0.0  # Offset Lines: X step between series (cascade)
     bubble_size: float = 28.0  # Bubble: diameter (pt) of the largest bubble
+    view_elev: float = 25.0  # 3D charts: camera height (degrees), set by dragging
+    view_azim: float = -60.0  # 3D charts: camera direction (degrees)
     hist_bins: int | None = None  # Histogram: number of bins; None = automatic
     dist_points: bool = False  # Box / Violin: show the raw values as dots
     dist_mean: bool = True  # Box / Violin / Raincloud: mark the mean
@@ -379,7 +389,7 @@ class ChartSpec:
     x: str | None = None
     y: list[str] = field(default_factory=list)
     group: str | None = None
-    z: str | None = None  # Bubble size column (None = the last Y column)
+    z: str | None = None  # Bubble size / 3D Z column (None = the last Y column)
     secondary_y: list[str] = field(default_factory=list)  # series on the right (Y2) axis
     transforms: dict[str, Any] = field(default_factory=dict)
     overlays: list[dict[str, Any]] = field(default_factory=list)  # reserved

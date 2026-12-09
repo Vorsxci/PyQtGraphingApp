@@ -324,6 +324,7 @@ _ROWS: list[tuple[str, str, str]] = [
     ("Tick label font", "目盛ラベルのフォント", "刻度标签字体"),
     ("Tick label color", "目盛ラベルの色", "刻度标签颜色"),
     ("Same as chart", "グラフと同じ", "与图表相同"),
+    ("Z values", "Z の値", "Z 值"),
     ("Polar", "極座標", "极坐标"),
     ("Ternary", "三角図", "三元图"),
     ("Energy Diagram", "エネルギー図", "能级图"),

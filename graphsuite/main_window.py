@@ -954,8 +954,10 @@ class MainWindow(QMainWindow):
     def _update_chart_label(self) -> None:
         self.chart_label.setText(f"{self.spec.chart_family} › {self.spec.variant}")
         bubble = self.spec.variant == "Bubble"
-        self.z_label.setVisible(bubble)
-        self.z_combo.setVisible(bubble)
+        uses_z = bubble or self.spec.chart_family == "3D"
+        self.z_label.setText("Bubble size" if bubble else "Z values")
+        self.z_label.setVisible(uses_z)
+        self.z_combo.setVisible(uses_z)
 
     # -- Add Chart Element menu ---------------------------------------------
 
@@ -1109,6 +1111,9 @@ class MainWindow(QMainWindow):
             return
         if not self.figure.axes:
             return
+        ax3d = self.figure.axes[0]
+        if ax3d.name == "3d":  # dragging turns the 3D view; kept in the spec on release
+            self._view3d_before = (ax3d.elev, ax3d.azim)
         if self.nav_toolbar.mode:  # zoom/pan: remember the view for undo
             ax = self.figure.axes[0]
             self._view_before = (ax.get_xlim(), ax.get_ylim())
@@ -1123,7 +1128,7 @@ class MainWindow(QMainWindow):
         target = plotter.hit_test(self.figure, event.x, event.y)
         self._selected_target = target
         self.selection.set_target(target)
-        if not event.dblclick:
+        if not event.dblclick and ax3d.name != "3d":
             self.selection.arm_move(event)
         if (event.dblclick and target.startswith("annotation:")
                 and self.spec.annotations[int(target.split(":")[1])].kind == "text"):
@@ -1384,6 +1389,15 @@ class MainWindow(QMainWindow):
         return True
 
     def _canvas_released(self, _event) -> None:
+        before3d = getattr(self, "_view3d_before", None)
+        if before3d is not None and self.figure.axes and self.figure.axes[0].name == "3d":
+            self._view3d_before = None
+            ax = self.figure.axes[0]
+            if (ax.elev, ax.azim) != before3d:
+                self.spec.style.view_elev = round(float(ax.elev), 1)
+                self.spec.style.view_azim = round(float(ax.azim), 1)
+                self._record_state()  # one undo step; exports use this view
+            return
         if self._view_before is None or not self.figure.axes:
             return
         ax = self.figure.axes[0]
