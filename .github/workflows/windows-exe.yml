@@ -1,19 +1,37 @@
 name: Windows exe
 
+# Every push and pull request builds the exe and the installer and tests both.
+# A push to main whose version (graphsuite/__init__.py) has no GitHub Release
+# yet also publishes Release vX.Y.Z with the installer; the app's
+# "Check for Updates" looks there.
+
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path graphsuite\__init__.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+          if (-not $v) { Write-Error "No __version__ found"; exit 1 }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v"
       - name: Build PubliGraphSuite.exe
         shell: cmd
         run: build_exe.bat ci
@@ -30,7 +48,80 @@ jobs:
           $p = Start-Process -FilePath dist\PubliGraphSuite\PubliGraphSuite.exe -ArgumentList "--self-test","examples\replicate_timecourse.csv","selftest-out" -PassThru -Wait
           Get-Content selftest-out\self-test.log
           if ($p.ExitCode -ne 0) { Write-Error "Self-test failed"; exit 1 }
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Host
+            $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $iscc) { Write-Error "Inno Setup not found"; exit 1 }
+          & $iscc.FullName "/DAppVersion=${{ steps.version.outputs.version }}" packaging\installer\publigraph.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test installer (silent install, self-test the installed app, uninstall)
+        shell: pwsh
+        run: |
+          $setup = "dist\installer\PubliGraphSuite-Setup-${{ steps.version.outputs.version }}.exe"
+          $dir = "$env:RUNNER_TEMP\PubliGraphInstall"
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=$dir","/LOG=$env:RUNNER_TEMP\setup.log" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; Write-Error "Installer failed ($($p.ExitCode))"; exit 1 }
+          if (-not (Test-Path "$dir\unins000.exe")) { Write-Error "No uninstaller"; exit 1 }
+          $p = Start-Process -FilePath "$dir\PubliGraphSuite.exe" -ArgumentList "--self-test","examples\replicate_timecourse.csv","installed-out" -PassThru -Wait
+          Get-Content installed-out\self-test.log
+          if ($p.ExitCode -ne 0) { Write-Error "Installed self-test failed"; exit 1 }
+          $p = Start-Process -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Write-Error "Uninstall failed ($($p.ExitCode))"; exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: PubliGraphSuite-windows
           path: dist/PubliGraphSuite/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PubliGraphSuite-installer
+          path: dist/installer/*.exe
+
+  release:
+    # Only for main, and only once per version.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Skip if this version is already released
+        id: check
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists; nothing to publish."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.exists == 'false'
+        with:
+          name: PubliGraphSuite-installer
+          path: installer
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.exists == 'false'
+        with:
+          name: PubliGraphSuite-windows
+          path: portable/PubliGraphSuite
+      - name: Publish release
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          (cd portable && zip -qr "../PubliGraphSuite-$VERSION-portable.zip" PubliGraphSuite)
+          gh release create "v$VERSION" \
+            "installer/PubliGraphSuite-Setup-$VERSION.exe" \
+            "PubliGraphSuite-$VERSION-portable.zip" \
+            --target "$GITHUB_SHA" \
+            --title "PubliGraph Suite $VERSION" \
+            --generate-notes

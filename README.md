@@ -20,9 +20,34 @@ python -m graphsuite               # or: python -m graphsuite examples/monthly_s
 
 `pip install -e .` also works and adds a `graphsuite` command.
 
-## Windows app (PubliGraphSuite.exe)
+## Install on Windows (recommended)
 
-To run PubliGraph Suite like any other Windows program, with no terminal:
+1. Open the [latest release](https://github.com/Vorsxci/PyQtGraphingApp/releases/latest).
+2. Download **`PubliGraphSuite-Setup-X.Y.Z.exe`** and run it. No admin rights are
+   needed: it installs for your user only, into `%LOCALAPPDATA%\Programs\PubliGraph Suite`,
+   and adds a Start menu entry, an optional desktop shortcut, an uninstaller
+   (Settings > Apps) and, optionally, opens `.pgs` project files with the app.
+   Windows SmartScreen may warn that the publisher is unknown, because the
+   installer isn't code-signed: click *More info* > *Run anyway*.
+
+**Updates**: when the app starts it asks GitHub whether a newer version exists.
+If so it offers *Install Now* (downloads the installer, asks you to save unsaved
+work, closes, updates and reopens), *Later* or *Skip This Version*.
+*Settings > Check for Updates…* checks by hand; *Check for Updates at Startup*
+turns the automatic check off. Settings, recent files and AutoRecover backups
+are kept across updates and uninstalls.
+
+**How releases are made**: every push to `main` runs the *Windows exe* workflow,
+which builds the exe, builds the installer with [Inno Setup](https://jrsoftware.org/isinfo.php)
+(`packaging/installer/publigraph.iss`), installs it silently and runs the
+self-test on the installed copy. If the version in `graphsuite/__init__.py` has
+no release yet, it publishes Release `vX.Y.Z` with the installer and a portable
+zip. So a merged PR that bumps the version becomes an update automatically;
+fix-up merges without a version bump don't publish anything.
+
+## Build the exe yourself (PubliGraphSuite.exe)
+
+To build and run PubliGraph Suite from the source folder, with no installer:
 
 1. Install Python 3.10+ from [python.org](https://www.python.org/downloads/) (only needed to build).
 2. Double-click **`build_exe.bat`** in the app folder. The first build takes a
