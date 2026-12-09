@@ -292,6 +292,19 @@ class FormatPane(QWidget):
                                  lambda v: setattr(s, "waterfall_offset", v))
             self._optional_float(sec, "Horizontal shift", lambda: s.waterfall_shift or None,
                                  lambda v: setattr(s, "waterfall_shift", v or 0.0))
+        if self.spec.chart_family == "Statistical":
+            sec = self._section("Distribution")
+            if self.spec.variant.startswith("Histogram"):
+                self._int_spin(sec, "Bins", 0, 500, lambda: s.hist_bins or 0,
+                               lambda v: setattr(s, "hist_bins", v or None)).setSpecialValueText("Auto")
+            else:
+                if self.spec.variant != "Raincloud":
+                    self._check(sec, "Show data points", lambda: s.dist_points,
+                                lambda v: setattr(s, "dist_points", v))
+                self._check(sec, "Mark the mean", lambda: s.dist_mean,
+                            lambda v: setattr(s, "dist_mean", v))
+            sec.add_row("", QLabel("Each series is one group; with Group by,\n"
+                                   "the first series is split per group."))
         if self.spec.variant == "Bubble":
             sec = self._section("Bubbles")
             self._spin(sec, "Largest bubble", 4, 120, 1, lambda: s.bubble_size,

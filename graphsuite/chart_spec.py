@@ -63,6 +63,14 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Heatmap",
         "Contour Map",
     ],
+    # Distributions: each Y column (or each Group value) is one group of values.
+    "Statistical": [
+        "Histogram",
+        "Histogram with Density Curve",
+        "Box and Whisker",
+        "Violin",
+        "Raincloud",
+    ],
 }
 
 #: Families the plotter can draw today.
@@ -191,6 +199,9 @@ class StyleOptions:
     waterfall_offset: float | None = None  # Offset Lines: Y step between series; None = auto
     waterfall_shift: float = 0.0  # Offset Lines: X step between series (cascade)
     bubble_size: float = 28.0  # Bubble: diameter (pt) of the largest bubble
+    hist_bins: int | None = None  # Histogram: number of bins; None = automatic
+    dist_points: bool = False  # Box / Violin: show the raw values as dots
+    dist_mean: bool = True  # Box / Violin / Raincloud: mark the mean
     inverted: bool = False  # high contrast: black background, white text (greys flipped)
     background: str = "#ffffff"  # chart area; "none" = transparent (no fill)
     plot_background: str = "#ffffff"  # plot area; "none" = transparent (no fill)

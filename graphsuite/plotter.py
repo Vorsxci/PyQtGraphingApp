@@ -33,6 +33,7 @@ from .chart_spec import (
     SeriesStyle,
     StyleOptions,
 )
+from . import distributions as dist
 from .transforms import PlotData, fit_trendline, percent_of_total, prepare, smooth_curve
 
 #: Colour-blind-safe qualitative palettes (plus Excel's for familiarity).
@@ -247,7 +248,9 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         raise ValueError("\n".join(problems))
 
     size_col = bubble_size_column(spec)
-    if size_col and size_col not in spec.y:  # a Z column that is not a series
+    if spec.chart_family == "Statistical":
+        data = distribution_data(df, spec)
+    elif size_col and size_col not in spec.y:  # a Z column that is not a series
         with_size = spec.copy()
         with_size.y = [*spec.y, size_col]
         data = prepare(df, with_size)
@@ -272,6 +275,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             handles = _draw_bar(ax, data, spec)
         elif spec.chart_family == "Heatmap":
             handles = _draw_heatmap(ax, data, spec)
+        elif spec.chart_family == "Statistical":
+            handles = _draw_distribution(ax, data, spec)
         else:  # validate() already rejects this; keep a clear message anyway
             raise ValueError(f"{spec.chart_family} charts are not implemented yet.")
         _decorate(ax, data, spec, handles)
@@ -596,6 +601,121 @@ def _draw_lines(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
         ax.set_yticks([])  # offsets make the Y values meaningless
     _category_ticks(ax, data)
     return handles
+
+
+def distribution_data(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
+    """Statistical charts: one column of raw values per group (padded with NaN)."""
+    groups = dist.distribution_groups(df, list(spec.y), spec.group)
+    values = pd.DataFrame({k: pd.Series(v, dtype=float) for k, v in groups.items()})
+    hist = spec.variant.startswith("Histogram")
+    if hist:
+        label = spec.y[0] if spec.group or len(spec.y) == 1 else "Value"
+    else:
+        label = spec.group or ""
+    return PlotData(values=values, errors_plus=None, errors_minus=None, x_label=label,
+                    x_is_numeric=hist)
+
+
+def _draw_distribution(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    shown = _visible_series(data, spec)
+    groups = {n: data.values[n].dropna().to_numpy(dtype=float) for _, n in shown}
+    looks = {n: _Look(spec, n, i) for i, n in shown}
+    for n in groups:
+        ax.figure._pgs_series_trans[n] = ax.transData
+    if spec.variant.startswith("Histogram"):
+        return _draw_histogram(ax, groups, looks, spec)
+    positions = np.arange(1, len(groups) + 1, dtype=float)
+    for pos, (name, v) in zip(positions, groups.items()):
+        look, gid = looks[name], f"series:{name}"
+        if v.size == 0:
+            continue
+        if spec.variant == "Box and Whisker":
+            _box(ax, pos, v, look, gid, 0.5, spec.style.dist_mean)
+            if spec.style.dist_points:
+                ax.plot(pos + dist.jitter(v.size, 0.25), v, linestyle="none", marker="o",
+                        markersize=3, color=look.color, alpha=0.6, gid=gid, zorder=3)
+        elif spec.variant == "Violin":
+            _violin(ax, pos, v, look, gid, 0.42, both=True)
+            _box(ax, pos, v, look, gid, 0.07, spec.style.dist_mean, slim=True)
+            if spec.style.dist_points:
+                ax.plot(pos + dist.jitter(v.size, 0.2), v, linestyle="none", marker="o",
+                        markersize=2.5, color=look.color, alpha=0.5, gid=gid, zorder=3)
+        else:  # Raincloud: half violin (cloud), slim box, then the raw points (rain)
+            _violin(ax, pos - 0.05, v, look, gid, 0.42, both=False)
+            _box(ax, pos - 0.12, v, look, gid, 0.07, spec.style.dist_mean, slim=True)
+            ax.plot(pos - 0.3 + dist.jitter(v.size, 0.14), v, linestyle="none", marker="o",
+                    markersize=3, color=look.color, alpha=0.6, gid=gid, zorder=3)
+    ax.set_xticks(positions)
+    ax.set_xticklabels([looks[n].label for n in groups])
+    ax.set_xlim(0.4, len(groups) + 0.6)
+    return []  # categories are labelled on the axis: no legend
+
+
+def _draw_histogram(ax: Axes, groups: dict, looks: dict, spec: ChartSpec) -> list:
+    edges = dist.histogram_bins(groups, spec.style.hist_bins)
+    width = float(edges[1] - edges[0]) if len(edges) > 1 else 1.0
+    alpha = 0.85 if len(groups) == 1 else 0.5
+    handles = []
+    for name, v in groups.items():
+        look, gid = looks[name], f"series:{name}"
+        _, _, patches = ax.hist(v, bins=edges, color=look.fill, alpha=look.alpha * alpha,
+                                edgecolor="white", linewidth=0.5)
+        for p in patches:
+            p.set_gid(gid)
+        handles.append(Patch(facecolor=look.fill, alpha=look.alpha * alpha, label=look.label))
+        if spec.variant == "Histogram with Density Curve" and v.size > 1:
+            grid = dist.kde_grid(v)
+            ax.plot(grid, dist.kde(v, grid) * v.size * width, color=look.color,
+                    linewidth=look.width, gid=gid)
+    return handles
+
+
+def _box(ax: Axes, pos: float, v: np.ndarray, look: _Look, gid: str, width: float,
+         mean: bool, slim: bool = False) -> None:
+    """One box and whiskers (Tukey, 1.5 IQR), outliers as open circles."""
+    st = dist.box_stats(v)
+    if st is None:
+        return
+    face = "#333333" if slim else look.fill
+    edge = "#333333" if slim else look.color
+    ax.add_patch(Rectangle((pos - width / 2, st.q1), width, st.q3 - st.q1, facecolor=face,
+                           alpha=1.0 if slim else look.alpha * 0.45, edgecolor=edge,
+                           linewidth=1.0, gid=gid, zorder=2.5))
+    lw = 1.0 if slim else 1.2
+    ax.plot([pos, pos], [st.whisker_lo, st.q1], color=edge, linewidth=lw, gid=gid, zorder=2.4)
+    ax.plot([pos, pos], [st.q3, st.whisker_hi], color=edge, linewidth=lw, gid=gid, zorder=2.4)
+    if not slim:
+        for yv in (st.whisker_lo, st.whisker_hi):
+            ax.plot([pos - width / 4, pos + width / 4], [yv, yv], color=edge, linewidth=lw,
+                    gid=gid, zorder=2.4)
+        ax.plot([pos - width / 2, pos + width / 2], [st.median, st.median], color=edge,
+                linewidth=2.0, gid=gid, zorder=2.6, solid_capstyle="butt")
+        if st.outliers.size:
+            ax.plot(np.full(st.outliers.size, pos), st.outliers, linestyle="none", marker="o",
+                    markersize=4, markerfacecolor="none", markeredgecolor=edge, gid=gid,
+                    zorder=2.6)
+    else:
+        ax.plot([pos], [st.median], marker="o", markersize=4, color="white",
+                markeredgecolor="#333333", linestyle="none", gid=gid, zorder=2.7)
+    if mean:
+        ax.plot([pos], [st.mean], marker="^" if not slim else "D", markersize=5 if not slim else 3,
+                color="white" if slim else edge, markeredgecolor=edge, linestyle="none",
+                gid=gid, zorder=2.8)
+    ax.update_datalim([(pos, st.whisker_lo), (pos, st.whisker_hi)])
+    ax.autoscale_view()
+
+
+def _violin(ax: Axes, pos: float, v: np.ndarray, look: _Look, gid: str, half_width: float,
+            both: bool) -> None:
+    """Mirrored (or, for a raincloud, one-sided) density outline."""
+    if v.size < 2:
+        return
+    grid = dist.kde_grid(v)
+    d = dist.kde(v, grid)
+    d = d / (d.max() or 1.0) * half_width
+    left = pos - d if both else np.full_like(d, pos)
+    ax.fill_betweenx(grid, left, pos + d, facecolor=look.fill, alpha=look.alpha * 0.45,
+                     edgecolor=look.color, linewidth=1.0, gid=gid, zorder=2)
 
 
 def _baseline(y: np.ndarray, log: bool) -> float:
@@ -975,8 +1095,11 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     if spec.chart_family == "Heatmap":
         y_default = heatmap_row_label(list(spec.y))
     agg = spec.transforms.get("aggregate", "none")
-    if y_default and agg != "none":
+    if y_default and agg != "none" and spec.chart_family != "Statistical":
         y_default = f"{y_default} ({agg})"
+    if spec.chart_family == "Statistical":
+        y_default = "Count" if spec.variant.startswith("Histogram") else (
+            spec.y[0] if spec.group or len(spec.y) == 1 else "Value")
     if spec.variant.startswith("100%"):
         y_default = "Share of total"
     cat_title = s.xlabel or data.x_label
@@ -1391,8 +1514,8 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
     the value off the drawn curve (straight or smoothed) within ``max_px``.
     Returns ``(series, x, y)`` in data coordinates, or ``None``.
     """
-    if not fig.axes:
-        return None
+    if not fig.axes or spec.chart_family == "Statistical":
+        return None  # no single curve to read a value from
     x_pos = _x_positions(data)
     best: tuple[float, str, float, float] | None = None
     for _, name in _visible_series(data, spec):

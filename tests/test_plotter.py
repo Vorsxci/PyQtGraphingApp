@@ -18,6 +18,8 @@ def test_every_variant_renders(wide_df, family, variant):
     ax = fig.axes[0]
     if family == "Heatmap":
         assert len(fig.axes) == 2  # a colour scale instead of a legend
+    elif family == "Statistical" and not variant.startswith("Histogram"):
+        assert ax.get_xticklabels()  # groups are named on the axis, not in a legend
     elif variant == "Bubble":
         assert ax.collections  # one series, sized by the other: no legend needed
     else:

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -22,6 +23,7 @@ from . import plotter
 from .chart_spec import CHART_FAMILIES, ChartSpec
 
 THUMB = QSize(120, 80)
+VARIANTS_PER_ROW = 6
 PREVIEW = QSize(460, 290)
 
 
@@ -42,7 +44,7 @@ class ChangeChartTypeDialog(QDialog):
         self.family_list.setFixedWidth(150)
         self.family_list.currentTextChanged.connect(self._family_selected)
 
-        self.variant_row = QHBoxLayout()
+        self.variant_row = QGridLayout()  # wraps after VARIANTS_PER_ROW thumbnails
         self.variant_row.setSpacing(4)
         self.variant_group = QButtonGroup(self)
         self.variant_group.setExclusive(True)
@@ -106,7 +108,7 @@ class ChangeChartTypeDialog(QDialog):
             if w:
                 self.variant_group.removeButton(w)
                 w.deleteLater()
-        for variant in CHART_FAMILIES[family]:
+        for n, variant in enumerate(CHART_FAMILIES[family]):
             btn = QToolButton(checkable=True)
             btn.setToolTip(variant)
             btn.setIconSize(THUMB)
@@ -122,7 +124,7 @@ class ChangeChartTypeDialog(QDialog):
                 btn.setFixedSize(THUMB + QSize(8, 8))
             btn.clicked.connect(lambda _=False, f=family, v=variant: self._variant_selected(f, v))
             self.variant_group.addButton(btn)
-            self.variant_row.addWidget(btn)
+            self.variant_row.addWidget(btn, n // VARIANTS_PER_ROW, n % VARIANTS_PER_ROW)
         keep = self.variant if self.variant in CHART_FAMILIES[family] else CHART_FAMILIES[family][0]
         idx = CHART_FAMILIES[family].index(keep)
         self.variant_group.buttons()[idx].setChecked(True)
