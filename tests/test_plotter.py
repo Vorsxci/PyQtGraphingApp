@@ -249,3 +249,32 @@ def test_transparent_backgrounds_export(reps, tmp_path):
 def test_wrap_text():
     out = plotter.wrap_text("The quick brown fox jumps over the lazy dog", 80, 10)
     assert "\n" in out and out.replace("\n", " ") == "The quick brown fox jumps over the lazy dog"
+
+
+def test_error_band_and_bar_styles():
+    import pandas as pd
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Polygon
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [10, 60, 120, 180, 240], "y": [17.0, 50, 67, 71, 40],
+                       "sd": [1.3, 0.3, 4.8, 10.6, 0.4]})
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Smooth Lines", x="t", y=["y"])
+    spec.elements.error_bars = "custom"
+    st = spec.series_style("y")
+    st.error_column = "sd"
+    st.error_style = "band"
+    fig = plotter.render(df, spec)
+    ax = fig.axes[0]
+    bands = [p for p in ax.patches if isinstance(p, Polygon) and p.get_gid() == "errorbars:y"]
+    assert len(bands) == 1
+    assert not [c for c in ax.collections if c.get_gid() == "errorbars:y"]  # no bars
+    assert plotter.hit_test(fig, *ax.transData.transform((180, 78))) == "errorbars:y"
+    st.error_style = "bars"
+    st.error_color, st.error_width, st.error_dash, st.error_cap_size = "#ff0000", 2.5, "dash", 6
+    fig = plotter.render(df, spec)
+    bars = [c for c in fig.axes[0].collections if isinstance(c, LineCollection)
+            and c.get_gid() == "errorbars:y"]
+    assert bars and bars[0].get_linewidth()[0] == 2.5
+    assert tuple(bars[0].get_color()[0][:3]) == (1.0, 0.0, 0.0)

@@ -121,3 +121,23 @@ def test_trendline_rules_and_moving_average():
     tl = fit_trendline(x, np.array([1, 3, 5, 7, 9, 11.0]), "moving_average", period=2)
     assert tl.y.tolist() == [2, 4, 6, 8, 10]
     assert fit_trendline(x, x, "none") is None
+
+
+def test_smooth_curve_never_loops_back_on_uneven_x():
+    # Lucas's time points: a long gap at the end used to bend the curve backwards
+    x = np.array([10, 60, 120, 180, 240, 1440.0])
+    y = np.array([17.15, 49.92, 67.30, 71.01, 40.27, 127.9])
+    xs, ys = smooth_curve(x, y)
+    assert (np.diff(xs) > 0).all()
+    for xi, yi in zip(x, y):
+        assert np.isclose(ys[np.argmin(abs(xs - xi))], yi)
+    # Excel-like: a gentle overshoot at the peak, no wild swings
+    between = ys[(xs > 120) & (xs < 240)]
+    assert 71 < between.max() < 76 and between.min() > 39
+
+
+def test_smooth_curve_back_and_forth_x_has_no_loops():
+    x = np.array([0, 1, 2, 1.5, 3.0])
+    y = np.array([0, 1, 0, 2, 1.0])
+    xs, ys = smooth_curve(x, y)
+    assert np.isfinite(xs).all() and xs.min() >= -0.2 and xs.max() <= 3.2

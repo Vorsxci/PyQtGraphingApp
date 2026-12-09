@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PyQt6.QtCore import QSettings, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QCursor, QKeySequence
@@ -63,6 +63,7 @@ from .chart_spec import (
     CONNECTORS,
     DATA_LABEL_POSITIONS,
     ERROR_BAR_KINDS,
+    ERROR_STYLES,
     ChartSpec,
     rename_column_in_spec,
 )
@@ -91,7 +92,8 @@ from .project import (
     load_project,
     save_project,
 )
-from .selection import SelectionController
+from .chart_canvas import ChartCanvas, ChartFrame
+from .selection import SelectionController, is_ring
 from .table_finder import TableRegion
 from .tools import AnnotationController, ToolPalette
 
@@ -196,6 +198,7 @@ class MainWindow(QMainWindow):
         self.data_tab = DataTab(self.registry)
         self.data_tab.dataEdited.connect(self._data_edited)
         self.data_tab.datasetAdded.connect(self._dataset_added)
+        self.data_tab.datasetRemoved.connect(self._dataset_removed)
         self.data_tab.columnRenamed.connect(self._column_renamed)
         self.data_tab.undoChanged.connect(self._update_undo_actions)
         self.data_tab.status.connect(self.render_label.setText)
@@ -259,7 +262,8 @@ class MainWindow(QMainWindow):
 
     def _build_canvas(self) -> None:
         self.figure = Figure(figsize=(6.4, 4.0), dpi=100)
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = ChartCanvas(self.figure)
+        self.chart_frame = ChartFrame(self.canvas)
         # Transparent ("No Fill") chart areas show a checkerboard, like image editors.
         from PyQt6.QtGui import QBrush, QPalette
 
@@ -329,7 +333,7 @@ class MainWindow(QMainWindow):
         trow.addWidget(sep)
         trow.addWidget(self.tool_palette, 1)
         lay.addWidget(tools_row)
-        lay.addWidget(self.canvas, 1)
+        lay.addWidget(self.chart_frame, 1)
 
     def _build_format_pane(self) -> None:
         self.format_pane = FormatPane()
@@ -843,6 +847,15 @@ class MainWindow(QMainWindow):
         sub = m.addMenu("Error Bars")
         choice(sub, [(label, key) for key, label in ERROR_BAR_KINDS.items()], "error_bars")
         sub.addSeparator()
+        styles = {getattr(self.spec.series.get(n), "error_style", "bars") for n in self.spec.y} or {"bars"}
+        group = QActionGroup(sub)
+        for key, label in ERROR_STYLES.items():
+            a = sub.addAction("Show as " + label)
+            a.setCheckable(True)
+            a.setChecked(styles == {key})
+            group.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.set_error_style(k))
+        sub.addSeparator()
         sub.addAction("More Error Bar Options…", lambda: self.open_format(self._first_series("errorbars")))
         sub = m.addMenu("Gridlines")
         toggle(sub, "Primary Major Horizontal", "gridlines_major_y")
@@ -959,7 +972,7 @@ class MainWindow(QMainWindow):
             self.annotator.edit_text(int(target.split(":")[1]))
             return
         if target.startswith("annotation:"):
-            self.selection_label.setText("Selected: annotation")
+            self.selection_label.setText("Selected: " + self._element_name(target))
         elif target.startswith(("series:", "errorbars:", "trendline:")):
             kind, name = target.split(":", 1)
             nice = {"series": "Series", "errorbars": "Error Bars", "trendline": "Trendline"}[kind]
@@ -976,12 +989,23 @@ class MainWindow(QMainWindow):
         if not self.format_dock.isHidden():
             self.open_format(target)
 
+    def set_error_style(self, style: str, names: list[str] | None = None) -> None:
+        """Draw errors as bars, a shaded band that widens with the error, or both."""
+        for name in names or list(self.spec.y):
+            self.spec.series_style(name).error_style = style
+        if self.spec.elements.error_bars == "none":
+            self.spec.elements.error_bars = "custom" if any(
+                self.spec.series_style(n).error_column for n in self.spec.y) else "std_error"
+        self.render()
+
     def _element_name(self, target: str | None) -> str:
         if not target:
             return ""
         if target.startswith("annotation:"):
             i = int(target.split(":")[1])
             kind = self.spec.annotations[i].kind if i < len(self.spec.annotations) else "text"
+            if is_ring(target):
+                return "Point Circle"
             return {"point": "Point Label", "text": "Text Box", "stroke": "Drawing"}.get(kind, "Annotation")
         if target.startswith(("series:", "errorbars:", "trendline:")):
             kind, name = target.split(":", 1)
@@ -1006,10 +1030,13 @@ class MainWindow(QMainWindow):
         s, el = self.spec, self.spec.elements
         kind, _, name = target.partition(":")
         if kind == "annotation":
-            i = int(name)
+            i = int(name.split(":")[0])
             if i >= len(s.annotations):
                 return False
-            del s.annotations[i]
+            if is_ring(target):  # Delete on the circle hides just the circle
+                s.annotations[i].ring = False
+            else:
+                del s.annotations[i]
         elif target == "title":
             el.chart_title = False
         elif target in ("axis_title_x", "axis_title_y"):
@@ -1051,7 +1078,26 @@ class MainWindow(QMainWindow):
             if target.startswith("annotation:") and self.spec.annotations[int(target.split(":")[1])].kind == "text":
                 m.addAction("Edit Text", lambda: self.annotator.edit_text(int(target.split(":")[1])))
             a = self.selection._annotation(target)
-            if a is not None and a.kind == "point":
+            if a is not None and is_ring(target):
+                sub = m.addMenu("Circle Line Width")
+                group = QActionGroup(sub)
+                for width in (0.5, 0.75, 1.0, 1.4, 2.0, 3.0, 4.5):
+                    act = sub.addAction(f"{width:g} pt")
+                    act.setCheckable(True)
+                    act.setChecked(abs(a.ring_width - width) < 1e-6)
+                    group.addAction(act)
+                    act.triggered.connect(lambda _=False, v=width, a=a: (setattr(a, "ring_width", v), self.render()))
+            elif target.startswith("errorbars:"):
+                name = target.split(":", 1)[1]
+                sub = m.addMenu("Show Errors As")
+                group = QActionGroup(sub)
+                for key, label in ERROR_STYLES.items():
+                    act = sub.addAction(label)
+                    act.setCheckable(True)
+                    act.setChecked(getattr(self.spec.series.get(name), "error_style", "bars") == key)
+                    group.addAction(act)
+                    act.triggered.connect(lambda _=False, k=key, n=name: self.set_error_style(k, [n]))
+            elif a is not None and a.kind == "point":
                 sub = m.addMenu("Connector")
                 group = QActionGroup(sub)
                 for key, label in CONNECTORS.items():
@@ -1490,6 +1536,22 @@ class MainWindow(QMainWindow):
             self.dataset_combo.setCurrentText(key)
             self._dataset_changed(key)
 
+    def _dataset_removed(self, key: str) -> None:
+        self._set_dirty()
+        was_current = self.dataset_combo.currentText() == key
+        self._updating = True
+        idx = self.dataset_combo.findText(key)
+        if idx >= 0:
+            self.dataset_combo.removeItem(idx)
+        self._updating = False
+        if was_current:
+            nxt = self.dataset_combo.currentText()
+            if nxt in self.registry:
+                self._dataset_changed(nxt)
+            else:
+                self._deselect()
+                self.render()
+
     def _column_renamed(self, key: str, old: str, new: str) -> None:
         """Keep every graph pointing at a column after it is renamed."""
         self._stash_graph()
@@ -1642,6 +1704,9 @@ class MainWindow(QMainWindow):
         self.spec_label.setText(spec.summary())
         self._update_chart_label()
         self.annotator.reset_overlays()
+        # the chart is laid out at its real size; the window only zooms it
+        self.chart_frame.set_chart_size(spec.style.figure_width_in, spec.style.figure_height_in)
+        self.figure.set_size_inches(*self.canvas.chart_size, forward=False)
         try:
             data = plotter.draw(self.figure, df, spec)
         except Exception as exc:  # noqa: BLE001 - surface any plotting problem
@@ -1737,6 +1802,12 @@ class _GraphProvider:
         key = d.get("dataset_key")
         df = self.w.registry.get(key) if key in self.w.registry else None
         return d, df
+
+    def graph_size(self, uid: str) -> tuple[float, float]:
+        """The graph's chart size (Format › Chart Area), in points."""
+        d = self.w.graph_spec(uid) or {}
+        st = d.get("style", {})
+        return float(st.get("figure_width_in", 6.4)) * 72, float(st.get("figure_height_in", 4.0)) * 72
 
     def graph_token(self, uid: str) -> str | None:
         import json

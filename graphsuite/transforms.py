@@ -176,9 +176,9 @@ def smooth_curve(x: np.ndarray, y: np.ndarray, points_per_segment: int = 24
                  ) -> tuple[np.ndarray, np.ndarray]:
     """Return a smooth curve through every point, like Excel's "Smoothed line".
 
-    Uses a parametric Catmull-Rom spline (Excel draws Bezier segments with
-    Catmull-Rom style tangents), so the curve passes through each data point
-    and follows the points in data order, even when X goes backwards.
+    Passes through each data point. When X only goes one way the curve is a
+    function of X (it can't loop back); when X goes back and forth it follows
+    the points in data order (centripetal Catmull-Rom, no loops either).
     NaN points split the curve into separate pieces.
     """
     x = np.asarray(x, dtype=float)
@@ -199,22 +199,61 @@ def smooth_curve(x: np.ndarray, y: np.ndarray, points_per_segment: int = 24
                 run_start = None
         return np.concatenate(xs[:-1]), np.concatenate(ys[:-1])
 
-    # Scale both axes to similar ranges so tangents are not dominated by one unit.
+    dx = np.diff(x)
+    if (dx > 0).all() or (dx < 0).all():
+        return _smooth_in_x(x, y, points_per_segment)
+    return _centripetal_catmull_rom(x, y, points_per_segment)
+
+
+def _smooth_in_x(x: np.ndarray, y: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """X always increasing (or always decreasing): a cubic through the points as
+    a function of X, so the curve can never turn back on itself, however
+    uneven the gaps between X values (e.g. 10, 60, 120, 180, 240, 1440).
+
+    Slopes at each point are Catmull-Rom style (the slope between its two
+    neighbours, by X distance), which gives Excel's gentle overshoot at peaks.
+    """
+    h = np.diff(x)
+    d = np.diff(y) / h
+    m = np.empty_like(y)
+    m[1:-1] = (y[2:] - y[:-2]) / (x[2:] - x[:-2])
+    m[0], m[-1] = d[0], d[-1]
+    t = np.linspace(0.0, 1.0, n, endpoint=False)
+    t2, t3 = t * t, t * t * t
+    h00, h10, h01, h11 = 2 * t3 - 3 * t2 + 1, t3 - 2 * t2 + t, -2 * t3 + 3 * t2, t3 - t2
+    xs, ys = [], []
+    for i in range(len(h)):
+        xs.append(x[i] + t * h[i])
+        ys.append(h00 * y[i] + h10 * h[i] * m[i] + h01 * y[i + 1] + h11 * h[i] * m[i + 1])
+    xs.append(x[-1:])
+    ys.append(y[-1:])
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+def _centripetal_catmull_rom(x: np.ndarray, y: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """X goes back and forth: a parametric curve through the points in data
+    order. The centripetal form never makes loops or cusps inside a segment,
+    even when points are spaced very unevenly."""
+    # Scale both axes to similar ranges so one unit doesn't dominate the distances.
     sx = np.ptp(x) or 1.0
     sy = np.ptp(y) or 1.0
     p = np.column_stack([x / sx, y / sy])
     ext = np.vstack([2 * p[0] - p[1], p, 2 * p[-1] - p[-2]])
-    t = np.linspace(0.0, 1.0, points_per_segment, endpoint=False)[:, None]
-    t2, t3 = t * t, t * t * t
     out = []
+    u = np.linspace(0.0, 1.0, n, endpoint=False)[:, None]
     for i in range(1, len(ext) - 2):
         p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
-        # Catmull-Rom tangents: half the chord between the neighbouring points.
-        m1 = (p2 - p0) * 0.5
-        m2 = (p3 - p1) * 0.5
-        seg = ((2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1
-               + (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * m2)
-        out.append(seg)
+        t0 = 0.0
+        t1 = t0 + max(np.linalg.norm(p1 - p0), 1e-12) ** 0.5
+        t2 = t1 + max(np.linalg.norm(p2 - p1), 1e-12) ** 0.5
+        t3 = t2 + max(np.linalg.norm(p3 - p2), 1e-12) ** 0.5
+        t = t1 + u * (t2 - t1)
+        a1 = (t1 - t) / (t1 - t0) * p0 + (t - t0) / (t1 - t0) * p1
+        a2 = (t2 - t) / (t2 - t1) * p1 + (t - t1) / (t2 - t1) * p2
+        a3 = (t3 - t) / (t3 - t2) * p2 + (t - t2) / (t3 - t2) * p3
+        b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2
+        b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3
+        out.append((t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2)
     out.append(p[-1][None, :])
     curve = np.vstack(out)
     return curve[:, 0] * sx, curve[:, 1] * sy

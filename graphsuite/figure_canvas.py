@@ -356,9 +356,13 @@ class GraphItem(BoxItem):
 
     kind = "graph"
 
-    def __init__(self, uid: str, w: float = 260, h: float = 170) -> None:
+    def __init__(self, uid: str, w: float = 260, h: float = 170, scale: float = 1.0) -> None:
         super().__init__(w, h)
         self.uid = uid
+        # The graph is drawn at (w, h) / scale and shrunk by ``scale``: added at
+        # its own size it looks exactly as on the Graph sheet, and when the page
+        # is too small for it, it is scaled down whole instead of re-flowed.
+        self.scale = max(0.05, float(scale))
         self.svg: bytes | None = None
         self.render_key = None
         self._renderer: QSvgRenderer | None = None
@@ -389,7 +393,7 @@ class GraphItem(BoxItem):
                    self.missing or "Graph")
 
     def to_dict(self) -> dict:
-        return {**self.base_dict(), "graph": self.uid}
+        return {**self.base_dict(), "graph": self.uid, "scale": round(self.scale, 4)}
 
 
 class ImageItem(BoxItem):
@@ -643,7 +647,7 @@ def _layout_dpi() -> float:
 def item_from_dict(d: dict):
     t = d.get("type")
     if t == "graph":
-        item = GraphItem(d.get("graph", ""), d["w"], d["h"])
+        item = GraphItem(d.get("graph", ""), d["w"], d["h"], d.get("scale", 1.0))
     elif t == "image":
         item = ImageItem(base64.b64decode(d["data"]), d["w"], d["h"])
     elif t == "shape":
@@ -937,9 +941,12 @@ class FigureTab(QWidget):
 
     def add_graph(self, uid: str) -> GraphItem:
         names = dict(self.provider.graphs())
-        pw = self.page.rect().width()
-        w = min(pw * 0.9, 260)
-        item = GraphItem(uid, w, w * 0.65)
+        pw, ph = self.page.rect().width(), self.page.rect().height()
+        size = getattr(self.provider, "graph_size", None)
+        w, h = size(uid) if size else (260.0, 169.0)  # its size on the Graph sheet (pt)
+        # the same picture as on the Graph sheet: scaled down whole if the page is smaller
+        scale = min(1.0, pw * 0.9 / w, ph * 0.9 / h)
+        item = GraphItem(uid, w * scale, h * scale, scale)
         self._place(item, item.w, item.h)
         self.refresh_graphs()
         self._commit()
@@ -1354,11 +1361,11 @@ class FigureTab(QWidget):
                 item.set_svg(None, None, "This graph was closed")
                 continue
             token = self.provider.graph_token(item.uid)
-            key = (token, round(item.w, 1), round(item.h, 1))
+            key = (token, round(item.w, 1), round(item.h, 1), round(item.scale, 4))
             if key == item.render_key:
                 continue
             try:
-                svg = self.provider.render_svg(item.uid, item.w, item.h)
+                svg = self.provider.render_svg(item.uid, item.w / item.scale, item.h / item.scale)
             except Exception as exc:  # noqa: BLE001
                 item.set_svg(None, key, f'"{names[item.uid]}" can\'t be drawn:\n{exc}')
                 continue
@@ -1390,6 +1397,8 @@ class FigureTab(QWidget):
     def _scale_item(i, f: float) -> None:
         if isinstance(i, BoxItem):
             i.set_geometry(i.pos().x() * f, i.pos().y() * f, i.w * f, i.h * f)
+            if isinstance(i, GraphItem):
+                i.scale = max(0.05, i.scale * f)  # the whole graph, text included
         elif isinstance(i, LineItem):
             i.setPos(i.pos() * f)
             i.set_end("p1", i.p1 * f)
@@ -1752,8 +1761,22 @@ class FigureTab(QWidget):
             edit = QPushButton("Edit This Graph")
             edit.clicked.connect(lambda: self.editGraph.emit(item.uid))
             form.addRow(edit)
+            scale = self._spin(item.scale * 100, 5, 400, " %", 5, 0)
+            scale.setToolTip("Size of the whole graph, text included, relative to its size "
+                             "on the Graph sheet (100% = the same)")
+
+            def rescale(v: float) -> None:
+                f = (v / 100) / item.scale
+                item.scale = v / 100
+                item.set_geometry(item.pos().x(), item.pos().y(), item.w * f, item.h * f)
+                self.refresh_graphs()
+                self._commit()
+
+            scale.valueChanged.connect(rescale)
+            form.addRow("Scale", scale)
             note = QLabel("Live: changes to the graph or its data show here. "
-                          "Resizing redraws it, so fonts keep their point size.")
+                          "Added at its size on the Graph sheet, so it looks the same. "
+                          "Resizing the box re-flows it at the same text size.")
             note.setWordWrap(True)
             note.setStyleSheet("color: #666;")
             form.addRow(note)
