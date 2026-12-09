@@ -1,9 +1,9 @@
-# PyInstaller spec for PubliGraph Suite.
+# PyInstaller spec for PubliGraph Studio.
 #
 # Build from the repo root with build_exe.bat (Windows) or:
 #     pyinstaller --noconfirm packaging/graphsuite.spec
-# Output: dist/PubliGraphSuite/PubliGraphSuite.exe (folder build, fast start-up).
-# Set GRAPHSUITE_ONEFILE=1 for a single dist/PubliGraphSuite.exe instead
+# Output: dist/PubliGraphStudio/PubliGraphStudio.exe (folder build, fast start-up).
+# Set GRAPHSUITE_ONEFILE=1 for a single dist/PubliGraphStudio.exe instead
 # (one file to move around, but slower to start: it unpacks itself each launch).
 
 import os
@@ -39,7 +39,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 
 exe_options = dict(
-    name="PubliGraphSuite",
+    name="PubliGraphStudio",
     icon=ICON,
     console=False,  # windowed: no terminal window
     upx=False,
@@ -49,4 +49,4 @@ if ONEFILE:
     exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], **exe_options)
 else:
     exe = EXE(pyz, a.scripts, [], exclude_binaries=True, **exe_options)
-    coll = COLLECT(exe, a.binaries, a.datas, name="PubliGraphSuite", upx=False)
+    coll = COLLECT(exe, a.binaries, a.datas, name="PubliGraphStudio", upx=False)

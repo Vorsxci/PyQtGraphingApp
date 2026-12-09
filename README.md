@@ -1,8 +1,8 @@
-# PubliGraph Suite
+# PubliGraph Studio
 
 A desktop app for making publication-quality charts from CSV files, built on
 **PyQt6** and **matplotlib**. Prepare your data in Excel (or anything else),
-save it as CSV, and use PubliGraph Suite to map columns, pick a chart family and
+save it as CSV, and use PubliGraph Studio to map columns, pick a chart family and
 variant, style it, and export PNG / SVG / PDF.
 
 ![Main window with the Format pane](docs/screenshot-format-pane.png)
@@ -23,12 +23,18 @@ python -m graphsuite               # or: python -m graphsuite examples/monthly_s
 ## Install on Windows (recommended)
 
 1. Open the [latest release](https://github.com/Vorsxci/PyQtGraphingApp/releases/latest).
-2. Download **`PubliGraphSuite-Setup-X.Y.Z.exe`** and run it. No admin rights are
-   needed: it installs for your user only, into `%LOCALAPPDATA%\Programs\PubliGraph Suite`,
+2. Download **`PubliGraphStudio-Setup-X.Y.Z.exe`** and run it. No admin rights are
+   needed: it installs for your user only, into `%LOCALAPPDATA%\Programs\PubliGraph Studio`,
    and adds a Start menu entry, an optional desktop shortcut, an uninstaller
    (Settings > Apps) and, optionally, opens `.pgs` project files with the app.
    Windows SmartScreen may warn that the publisher is unknown, because the
    installer isn't code-signed: click *More info* > *Run anyway*.
+
+**Renamed from PubliGraph Suite (0.27.0).** The update from 0.25/0.26 installs
+PubliGraph Studio, moves it to `%LOCALAPPDATA%\Programs\PubliGraph Studio` and
+removes the old folder and shortcuts. Settings, recent files and AutoRecover are
+kept. A taskbar pin of the old app stops working: unpin it and pin PubliGraph
+Studio again (one time only).
 
 **Updates**: when the app starts it asks GitHub whether a newer version exists.
 If so it offers *Install Now* (downloads the installer, asks you to save unsaved
@@ -45,37 +51,37 @@ no release yet, it publishes Release `vX.Y.Z` with the installer and a portable
 zip. So a merged PR that bumps the version becomes an update automatically;
 fix-up merges without a version bump don't publish anything.
 
-## Build the exe yourself (PubliGraphSuite.exe)
+## Build the exe yourself (PubliGraphStudio.exe)
 
-To build and run PubliGraph Suite from the source folder, with no installer:
+To build and run PubliGraph Studio from the source folder, with no installer:
 
 1. Install Python 3.10+ from [python.org](https://www.python.org/downloads/) (only needed to build).
 2. Double-click **`build_exe.bat`** in the app folder. The first build takes a
    few minutes: it creates `.venv`, installs the dependencies plus
    PyInstaller, and builds the app.
-3. Open **`dist\PubliGraphSuite\`** and double-click **`PubliGraphSuite.exe`**.
+3. Open **`dist\PubliGraphStudio\`** and double-click **`PubliGraphStudio.exe`**.
 
 From there:
 
 - **Pin to taskbar**: start the exe, right-click its taskbar icon, *Pin to taskbar*.
 - **Start menu**: right-click the exe, *Pin to Start*.
 - **Desktop shortcut**: right-click the exe, *Show more options* (Windows 11), *Send to* > *Desktop (create shortcut)*.
-- **Open a CSV directly**: drag a `.csv` onto the exe or its shortcut, or use *Open with* > *Choose another app* > browse to `PubliGraphSuite.exe`.
+- **Open a CSV directly**: drag a `.csv` onto the exe or its shortcut, or use *Open with* > *Choose another app* > browse to `PubliGraphStudio.exe`.
 
-Keep the whole `dist\PubliGraphSuite` folder together (the exe needs its
+Keep the whole `dist\PubliGraphStudio` folder together (the exe needs its
 `_internal` folder) and point shortcuts at the exe inside it. You can move or
-copy that folder anywhere, e.g. `C:\Apps\PubliGraphSuite`, before making shortcuts.
-Builds made before the rename to PubliGraph Suite were called `GraphSuite.exe`; delete the old `dist\GraphSuite` folder and re-pin the new exe.
+copy that folder anywhere, e.g. `C:\Apps\PubliGraphStudio`, before making shortcuts.
+Older builds were called `GraphSuite.exe` and then `PubliGraphSuite.exe`; delete the old `dist\GraphSuite` or `dist\PubliGraphSuite` folder and re-pin the new exe.
 
 After pulling new code, run `build_exe.bat` again; existing shortcuts and pins
 keep working because the exe path stays the same.
 
 Prefer one single file? Run `build_exe.bat onefile` in a terminal to get
-`dist\PubliGraphSuite.exe`. It is easier to move around but starts a few seconds
+`dist\PubliGraphStudio.exe`. It is easier to move around but starts a few seconds
 slower, because it unpacks itself on every launch.
 
 Every push and pull request also builds the exe on GitHub (the *Windows exe*
-workflow); the zipped `dist\PubliGraphSuite` folder can be downloaded from the run's
+workflow); the zipped `dist\PubliGraphStudio` folder can be downloaded from the run's
 *Artifacts* section if you'd rather not build it yourself.
 
 The icon lives in `graphsuite/resources/`; `python packaging/make_icon.py` regenerates it.

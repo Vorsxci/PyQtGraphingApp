@@ -1,7 +1,7 @@
-"""Check GitHub Releases for a newer PubliGraph Suite and install it.
+"""Check GitHub Releases for a newer PubliGraph Studio and install it.
 
 Every version merged into ``main`` is built on GitHub and published as a
-Release with a Windows installer (``PubliGraphSuite-Setup-X.Y.Z.exe``). The app
+Release with a Windows installer (``PubliGraphStudio-Setup-X.Y.Z.exe``). The app
 asks GitHub's public Releases API which version is newest; if it is newer than
 this one, it offers to download the installer and run it. The installer
 replaces the program files only; settings, recent files and AutoRecover live
@@ -30,7 +30,8 @@ from . import __version__
 REPO = "Vorsxci/PyQtGraphingApp"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
-INSTALLER_RE = re.compile(r"^PubliGraphSuite-Setup-.*\.exe$", re.I)
+# "PubliGraphSuite-Setup" is the name before the rename to PubliGraph Studio (0.27.0).
+INSTALLER_RE = re.compile(r"^PubliGraph(Studio|Suite)-Setup-.*\.exe$", re.I)
 SETTING_KEY = "check_updates"
 SKIP_KEY = "skip_update_version"
 TIMEOUT = 15
@@ -75,16 +76,16 @@ def release_from_json(data: dict) -> Release:
     tag = str(data.get("tag_name") or "")
     rel = Release(version=tag.lstrip("vV"), notes=str(data.get("body") or "").strip(),
                   page_url=str(data.get("html_url") or RELEASES_PAGE))
-    for asset in data.get("assets") or []:
-        name = str(asset.get("name") or "")
-        if INSTALLER_RE.match(name):
-            rel.installer_url = asset.get("browser_download_url")
-            rel.installer_name = name
-            rel.installer_size = int(asset.get("size") or 0)
-            digest = str(asset.get("digest") or "")
-            if digest.lower().startswith("sha256:"):
-                rel.sha256 = digest.split(":", 1)[1].lower()
-            break
+    assets = [a for a in data.get("assets") or [] if INSTALLER_RE.match(str(a.get("name") or ""))]
+    assets.sort(key=lambda a: "suite" in str(a.get("name")).lower())  # the new name first
+    if assets:
+        asset = assets[0]
+        rel.installer_url = asset.get("browser_download_url")
+        rel.installer_name = str(asset.get("name"))
+        rel.installer_size = int(asset.get("size") or 0)
+        digest = str(asset.get("digest") or "")
+        if digest.lower().startswith("sha256:"):
+            rel.sha256 = digest.split(":", 1)[1].lower()
     return rel
 
 
@@ -99,7 +100,7 @@ def can_self_install() -> bool:
 def _request(url: str, accept: str = "application/vnd.github+json") -> urllib.request.Request:
     return urllib.request.Request(url, headers={
         "Accept": accept,
-        "User-Agent": f"PubliGraphSuite/{__version__}",
+        "User-Agent": f"PubliGraphStudio/{__version__}",
     })
 
 
@@ -223,7 +224,7 @@ class UpdateManager(QObject):
         box = QMessageBox(self.window)
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowTitle("Update available")
-        box.setText(f"PubliGraph Suite {rel.version} is available. You have {__version__}.")
+        box.setText(f"PubliGraph Studio {rel.version} is available. You have {__version__}.")
         if rel.notes:
             box.setDetailedText(rel.notes)
         installable = can_self_install() and rel.installer_url
@@ -251,8 +252,8 @@ class UpdateManager(QObject):
     def start_download(self, rel: Release) -> None:
         dest = Path(tempfile.mkdtemp(prefix="publigraph-update-")) / rel.installer_name
         self._cancel = False
-        dlg = QProgressDialog(f"Downloading PubliGraph Suite {rel.version}…", "Cancel", 0, 100, self.window)
-        dlg.setWindowTitle("Updating PubliGraph Suite")
+        dlg = QProgressDialog(f"Downloading PubliGraph Studio {rel.version}…", "Cancel", 0, 100, self.window)
+        dlg.setWindowTitle("Updating PubliGraph Studio")
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.canceled.connect(self._set_cancel)

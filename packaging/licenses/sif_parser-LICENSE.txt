@@ -1,5 +1,5 @@
 sif_parser (https://github.com/fujiisoup/sif_parser), Copyright (c) Keisuke Fujii and contributors.
-PubliGraph Suite includes code adapted from it in graphsuite/sif_reader.py.
+PubliGraph Studio includes code adapted from it in graphsuite/sif_reader.py.
 
 # 3-Clause BSD License
 

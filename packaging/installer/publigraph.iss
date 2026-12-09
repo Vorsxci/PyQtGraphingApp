@@ -1,11 +1,11 @@
-; Inno Setup script for the PubliGraph Suite Windows installer.
+; Inno Setup script for the PubliGraph Studio Windows installer.
 ;
 ; Built by the "Windows exe" GitHub workflow after PyInstaller has made
-; dist\PubliGraphSuite\. To build it yourself (Inno Setup 6 or later):
+; dist\PubliGraphStudio\. To build it yourself (Inno Setup 6 or later):
 ;     iscc /DAppVersion=0.25.0 packaging\installer\publigraph.iss
-; Output: dist\installer\PubliGraphSuite-Setup-<version>.exe
+; Output: dist\installer\PubliGraphStudio-Setup-<version>.exe
 ;
-; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\PubliGraph Suite.
+; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\PubliGraph Studio.
 ; Settings (registry) and AutoRecover files live elsewhere, so updates and
 ; uninstalls leave them alone. The in-app updater runs this installer with
 ; /SILENT /CLOSEAPPLICATIONS /LAUNCH=1.
@@ -13,8 +13,8 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
-#define AppName "PubliGraph Suite"
-#define AppExe "PubliGraphSuite.exe"
+#define AppName "PubliGraph Studio"
+#define AppExe "PubliGraphStudio.exe"
 #define Root AddBackslash(SourcePath) + "..\.."
 
 [Setup]
@@ -29,13 +29,16 @@ AppSupportURL=https://github.com/Vorsxci/PyQtGraphingApp/issues
 AppUpdatesURL=https://github.com/Vorsxci/PyQtGraphingApp/releases
 VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\{#AppName}
+; Installs of "PubliGraph Suite" (before 0.27.0) move to the new folder; the
+; old one is removed below.
+UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#Root}\dist\installer
-OutputBaseFilename=PubliGraphSuite-Setup-{#AppVersion}
+OutputBaseFilename=PubliGraphStudio-Setup-{#AppVersion}
 SetupIconFile={#Root}\graphsuite\resources\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
@@ -55,17 +58,25 @@ Name: "pgsassoc"; Description: "Open PubliGraph project files (.pgs) with {#AppN
 [InstallDelete]
 ; Drop files left by the previous version (old library versions) before copying the new ones.
 Type: filesandordirs; Name: "{app}\_internal"
+; Renamed from PubliGraph Suite in 0.27.0: remove the old program folder,
+; shortcuts and exe registration (settings and AutoRecover are kept).
+Type: filesandordirs; Name: "{autopf}\PubliGraph Suite"
+Type: files; Name: "{autoprograms}\PubliGraph Suite.lnk"
+Type: files; Name: "{autodesktop}\PubliGraph Suite.lnk"
 
 [Files]
-Source: "{#Root}\dist\PubliGraphSuite\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Root}\dist\PubliGraphStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "PubliGraphSuite.PubliGraphSuite"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon; AppUserModelID: "PubliGraphSuite.PubliGraphSuite"
 
 [Registry]
+; The program IDs below keep their old internal names on purpose, so the
+; rename does not leave a second .pgs handler behind.
+Root: HKA; Subkey: "Software\Classes\Applications\PubliGraphSuite.exe"; ValueType: none; Flags: deletekey
 Root: HKA; Subkey: "Software\Classes\.pgs\OpenWithProgids"; ValueType: string; ValueName: "PubliGraphSuite.Project"; ValueData: ""; Flags: uninsdeletevalue; Tasks: pgsassoc
-Root: HKA; Subkey: "Software\Classes\PubliGraphSuite.Project"; ValueType: string; ValueName: ""; ValueData: "PubliGraph Suite Project"; Flags: uninsdeletekey; Tasks: pgsassoc
+Root: HKA; Subkey: "Software\Classes\PubliGraphSuite.Project"; ValueType: string; ValueName: ""; ValueData: "PubliGraph Studio Project"; Flags: uninsdeletekey; Tasks: pgsassoc
 Root: HKA; Subkey: "Software\Classes\PubliGraphSuite.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"; Tasks: pgsassoc
 Root: HKA; Subkey: "Software\Classes\PubliGraphSuite.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: pgsassoc
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".csv"; ValueData: ""; Flags: uninsdeletekey
@@ -73,7 +84,7 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; Val
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".sif"; ValueData: ""
 
 [Run]
-; Normal install: "Launch PubliGraph Suite" checkbox on the last page.
+; Normal install: "Launch PubliGraph Studio" checkbox on the last page.
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 ; Update from inside the app (/SILENT /LAUNCH=1): start the new version straight away.
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: LaunchAfterUpdate

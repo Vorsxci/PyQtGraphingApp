@@ -58,7 +58,7 @@ def save_project(path: str | Path, project: Project) -> Path:
     if path.suffix.lower() != EXTENSION:
         path = path.with_suffix(EXTENSION)
     meta = {
-        "format": "PubliGraph Suite project",
+        "format": "PubliGraph Studio project",
         "version": FORMAT_VERSION,
         "datasets": [{"key": d.key, "source": d.source, "file": f"data/{i}.csv",
                       "functions": d.functions, "region": d.region, "part": d.part}
@@ -81,7 +81,7 @@ def load_project(path: str | Path) -> Project:
     with zipfile.ZipFile(path) as zf:
         meta = json.loads(zf.read("project.json"))
         if meta.get("version", 0) > FORMAT_VERSION:
-            raise ValueError("This project was saved by a newer version of PubliGraph Suite.")
+            raise ValueError("This project was saved by a newer version of PubliGraph Studio.")
         datasets = []
         for d in meta.get("datasets", []):
             df = pd.read_csv(io.BytesIO(zf.read(d["file"])))

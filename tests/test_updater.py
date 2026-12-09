@@ -36,8 +36,10 @@ def test_release_from_json_picks_installer():
         "body": "What's new",
         "html_url": "https://github.com/x/y/releases/tag/v9.1.0",
         "assets": [
-            {"name": "PubliGraphSuite-9.1.0-portable.zip", "browser_download_url": "zip", "size": 5},
-            {"name": "PubliGraphSuite-Setup-9.1.0.exe", "browser_download_url": "https://e/setup.exe",
+            {"name": "PubliGraphStudio-9.1.0-portable.zip", "browser_download_url": "zip", "size": 5},
+            {"name": "PubliGraphSuite-Setup-9.1.0.exe", "browser_download_url": "https://e/old.exe",
+             "size": 1234, "digest": "sha256:0000"},
+            {"name": "PubliGraphStudio-Setup-9.1.0.exe", "browser_download_url": "https://e/setup.exe",
              "size": 1234, "digest": "sha256:ABCDEF"},
         ],
     }
@@ -177,8 +179,29 @@ def test_quiet_check_ignores_network_errors(window, monkeypatch):
 def test_installer_script_matches_app():
     iss = (ROOT / "packaging" / "installer" / "publigraph.iss").read_text(encoding="utf-8")
     assert "PrivilegesRequired=lowest" in iss
-    assert "OutputBaseFilename=PubliGraphSuite-Setup-{#AppVersion}" in iss
-    assert updater.INSTALLER_RE.match("PubliGraphSuite-Setup-1.2.3.exe")
+    assert "OutputBaseFilename=PubliGraphStudio-Setup-{#AppVersion}" in iss
+    assert updater.INSTALLER_RE.match("PubliGraphStudio-Setup-1.2.3.exe")
     from graphsuite.app import APP_USER_MODEL_ID
     assert APP_USER_MODEL_ID in iss
     assert "{param:LAUNCH|0}" in iss and "/LAUNCH=1" in updater.INSTALLER_ARGS
+
+
+def test_rename_keeps_old_versions_updating():
+    """0.25/0.26 (PubliGraph Suite) only look for PubliGraphSuite-Setup-*.exe."""
+    import re
+    old_re = re.compile(r"^PubliGraphSuite-Setup-.*\.exe$", re.I)
+    wf = (ROOT / ".github" / "workflows" / "windows-exe.yml").read_text(encoding="utf-8")
+    assert old_re.match("PubliGraphSuite-Setup-1.2.3.exe")
+    assert '"installer/PubliGraphSuite-Setup-$VERSION.exe"' in wf
+    assert updater.INSTALLER_RE.match("PubliGraphSuite-Setup-1.2.3.exe")  # either name works
+    rel = updater.release_from_json({"tag_name": "v1", "assets": [
+        {"name": "PubliGraphSuite-Setup-1.exe", "browser_download_url": "old"}]})
+    assert rel.installer_url == "old"
+    iss = (ROOT / "packaging" / "installer" / "publigraph.iss").read_text(encoding="utf-8")
+    assert "AppId={{F5FEC078-3685-438E-A14A-5168D231F97F}" in iss  # same app for Windows
+    assert 'Name: "{autopf}\\PubliGraph Suite"' in iss  # old folder removed
+
+
+def test_autorecover_folder_survives_rename():
+    from graphsuite.main_window import MainWindow
+    assert MainWindow.recovery_path().parent.parent.name in ("PubliGraph Suite", ".publigraph")
