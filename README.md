@@ -189,7 +189,12 @@ Sample files in `examples/`:
 - **Line**: Line, Line with Markers, Step, Area (fill under each curve), Stacked Area, Range Area (fill between two series)
 - **X Y (Scatter)**: Scatter, with Smooth Lines and Markers, with Smooth Lines, with Straight Lines and Markers, with Straight Lines, **Stem** (drop lines, e.g. mass spectra; with or without markers), **Offset Lines (Waterfall)** (spectra stacked with a vertical offset and optional horizontal shift, set in Format Chart Area; the crosshair still reads true values), **Bubble** (size from the *Bubble size* column in the Data panel, or the last selected series), **Two Y Axes**, **Log-Log**, **Semi-Log (Log Y)** and **Semi-Log (Log X)**
 - **Bar/Column**: Clustered, Stacked and 100% Stacked, each as Column (vertical) or Bar (horizontal)
+- **X Y › Stacked Panels (Shared X)**: one panel per series, stacked with no gap and one shared X axis (XRD patterns, chromatograms)
 - **Heatmap**: Heatmap, Contour Map
+- **Polar**: Polar Line and Polar Scatter (X = angle in degrees), Radar and Filled Radar (X values are the spokes, each series an outline)
+- **Ternary**: Ternary Scatter / Line; the first three series are components A (top), B (bottom left), C (bottom right), any total; *Group by* colours the points
+- **Energy Diagram**: Energy Levels with straight or curved dashed connectors; X = states (R, TS1, INT…), each series one pathway, values labelled
+- **Method Comparison**: Parity Plot (y = x line, R² and RMSE per series, square axes) and Bland-Altman (mean vs difference, bias and ±1.96 SD limits); X = reference method
 - **Statistical**: Histogram, Histogram with Density Curve (KDE), Box and Whisker (Tukey 1.5 IQR, outliers, mean marker, optional data points), Violin (with a slim box inside), Raincloud (half violin, box and jittered points). Each selected series is one group; with *Group by*, the first series is split per group. Bins, points and mean marker are in Format Chart Area
 
 **Secondary (right) Y axis**: in any Line or X Y chart, *Format Data Series › Plot series on › Secondary axis* (as in Excel), e.g. TGA weight % on the left and DTG on the right. The right axis and its title have their own Format pane entries. *Two Y Axes* puts the last series there by default.
@@ -200,7 +205,7 @@ both/plus/minus, with or without caps), major/minor gridlines, legend
 (right/top/left/bottom/inside), trendlines (linear, exponential, logarithmic,
 polynomial, power, moving average; optional equation and R²).
 
-Planned next: stacked panels, polar/radar, ternary, energy diagrams, parity/Bland-Altman, curve fitting with confidence bands, peak deconvolution, 3D, multi-CSV merge,
+Planned next: curve fitting with confidence bands, peak deconvolution, 3D, multi-CSV merge,
 rolling statistics and outlier detection (z-score / IQR).
 
 ## Architecture

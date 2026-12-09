@@ -10,14 +10,19 @@ from graphsuite.chart_spec import CHART_FAMILIES, ChartSpec
 @pytest.mark.parametrize("family,variant",
                          [(f, v) for f in CHART_FAMILIES for v in CHART_FAMILIES[f]])
 def test_every_variant_renders(wide_df, family, variant):
-    x = "row" if family == "X Y (Scatter)" else "month"
-    df = wide_df.assign(row=range(1, len(wide_df) + 1))
-    spec = ChartSpec(chart_family=family, variant=variant, x=x, y=["north", "south"])
+    x = "row" if family in ("X Y (Scatter)", "Method Comparison") else "month"
+    df = wide_df.assign(row=range(1, len(wide_df) + 1), east=[3, 4, 5, 6])
+    y = ["north", "south", "east"] if family == "Ternary" else ["north", "south"]
+    spec = ChartSpec(chart_family=family, variant=variant, x=x, y=y)
     fig = plotter.render(df, spec)
     assert isinstance(fig, Figure)
     ax = fig.axes[0]
     if family == "Heatmap":
         assert len(fig.axes) == 2  # a colour scale instead of a legend
+    elif family == "Ternary":
+        assert any(ln.get_gid() == "series:north" for ln in ax.lines)  # one set of points
+    elif variant == "Stacked Panels (Shared X)":
+        assert len(ax._pgs_panels) == 2  # one panel per series, names on their Y axes
     elif family == "Statistical" and not variant.startswith("Histogram"):
         assert ax.get_xticklabels()  # groups are named on the axis, not in a legend
     elif variant == "Bubble":
@@ -547,3 +552,64 @@ def test_log_variants(variant, xlog, ylog):
     spec = ChartSpec(chart_family="X Y (Scatter)", variant=variant, x="x", y=["a"])
     ax = plotter.render(df, spec).axes[0]
     assert (ax.get_xscale() == "log") == xlog and (ax.get_yscale() == "log") == ylog
+
+
+def test_ternary_coordinates():
+    import numpy as np
+    x, y = plotter.ternary_xy([100, 0, 0, 1], [0, 100, 0, 1], [0, 0, 100, 1])
+    assert np.allclose(x, [0.5, 0.0, 1.0, 0.5]) and np.allclose(y[:3], [np.sqrt(3) / 2, 0, 0])
+    assert np.isclose(y[3], np.sqrt(3) / 6)  # equal parts sit at the centre
+
+
+def test_panels_share_x_and_click_to_select():
+    df = _peaks()
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Stacked Panels (Shared X)", x="x",
+                     y=["a", "b"])
+    fig = plotter.render(df, spec)
+    fig.canvas.draw()
+    top, bottom = fig.axes[0]._pgs_panels
+    assert top.get_ylabel() == "a" and bottom.get_ylabel() == "b"
+    assert bottom.get_xlabel() == "x" and top.get_shared_x_axes().joined(top, bottom)
+    px, py = bottom.transData.transform((600, 90))
+    assert plotter.hit_test(fig, px, py) == "series:b"
+    hit = plotter.nearest_point(fig, px, py, plotter.prepare(df, spec), spec)
+    assert hit[0] == "b" and abs(hit[2] - 90) < 1
+
+
+def test_energy_diagram_levels_and_connectors():
+    import pandas as pd
+    df = pd.DataFrame({"State": ["R", "TS", "P"], "E": [0.0, 20.0, -5.0]})
+    for variant, n_conn_pts in (("Energy Levels", 2), ("Energy Levels (Curved Connectors)", 40)):
+        spec = ChartSpec(chart_family="Energy Diagram", variant=variant, x="State", y=["E"])
+        ax = plotter.render(df, spec).axes[0]
+        levels = [ln for ln in ax.lines if len(ln.get_xdata()) == 2 and ln.get_ydata()[0] == ln.get_ydata()[1]]
+        conns = [ln for ln in ax.lines if len(ln.get_xdata()) == n_conn_pts and ln not in levels]
+        assert len(levels) == 3 and len(conns) == 2
+        assert [t.get_text() for t in ax.get_xticklabels()] == ["R", "TS", "P"]
+
+
+def test_parity_and_bland_altman():
+    import numpy as np
+    import pandas as pd
+    ref = np.linspace(1, 10, 20)
+    df = pd.DataFrame({"ref": ref, "new": ref + 0.5})
+    ax = plotter.render(df, ChartSpec(chart_family="Method Comparison", variant="Parity Plot",
+                                      x="ref", y=["new"])).axes[0]
+    assert ax.get_xlim() == ax.get_ylim()  # square, equal ranges around y = x
+    assert any("R²" in t.get_text() for t in ax.texts)
+    ax = plotter.render(df, ChartSpec(chart_family="Method Comparison", variant="Bland-Altman",
+                                      x="ref", y=["new"])).axes[0]
+    texts = [t.get_text() for t in ax.texts]
+    assert "Mean 0.5" in texts and ax.get_ylabel().startswith("Difference")
+
+
+@pytest.mark.parametrize("variant", ["Radar", "Filled Radar"])
+def test_radar_spokes_are_the_x_values(variant):
+    import pandas as pd
+    df = pd.DataFrame({"p": ["a", "b", "c", "d", "e"], "s1": [1, 2, 3, 4, 5], "s2": [5, 4, 3, 2, 1]})
+    ax = plotter.render(df, ChartSpec(chart_family="Polar", variant=variant, x="p",
+                                      y=["s1", "s2"])).axes[0]
+    assert ax.name == "polar"
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["a", "b", "c", "d", "e"]
+    outline = [ln for ln in ax.lines if ln.get_gid() == "series:s1" and len(ln.get_xdata()) == 6]
+    assert outline  # closed back to the first spoke

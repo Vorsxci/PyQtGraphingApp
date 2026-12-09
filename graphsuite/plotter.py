@@ -83,6 +83,9 @@ LOG_VARIANTS: dict[str, tuple[bool, bool]] = {
     "Log-Log": (True, True), "Semi-Log (Log Y)": (False, True), "Semi-Log (Log X)": (True, False)}
 STEM_VARIANTS = ("Stem (Drop Lines)", "Stem with Markers")
 WATERFALL = "Offset Lines (Waterfall)"
+PANELS = "Stacked Panels (Shared X)"
+#: Charts without ordinary X/Y axes: only their title and legend are decorated.
+FREE_FORM = ("Polar", "Ternary")
 
 
 def bubble_size_column(spec: ChartSpec) -> str | None:
@@ -97,7 +100,7 @@ def bubble_size_column(spec: ChartSpec) -> str | None:
 def secondary_series(spec: ChartSpec, names: list[str]) -> list[str]:
     """Series drawn against the right-hand (Y2) axis."""
     if spec.chart_family not in ("Line", "X Y (Scatter)") or spec.variant in (
-            WATERFALL, "Stacked Area", "Bubble") or len(names) < 2:
+            WATERFALL, "Stacked Area", "Bubble", PANELS) or len(names) < 2:
         return []
     sec = [n for n in names if n in spec.secondary_y]
     if not sec and spec.variant == "Two Y Axes":
@@ -250,6 +253,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     size_col = bubble_size_column(spec)
     if spec.chart_family == "Statistical":
         data = distribution_data(df, spec)
+    elif spec.chart_family == "Ternary":
+        data = ternary_data(df, spec)
     elif size_col and size_col not in spec.y:  # a Z column that is not a series
         with_size = spec.copy()
         with_size.y = [*spec.y, size_col]
@@ -260,7 +265,7 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
         fig.clear()
         fig.set_facecolor(spec.style.background)
         fig.patch.set_gid("chart_area")
-        ax = fig.add_subplot(111)
+        ax = fig.add_subplot(111, projection="polar" if spec.chart_family == "Polar" else None)
         ax.set_facecolor(spec.style.plot_background)
         ax.patch.set_gid("plot_area")
         fig._pgs_series_trans = {}
@@ -269,6 +274,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
                 handles = _draw_area(ax, data, spec)
             elif spec.variant == "Bubble":
                 handles = _draw_bubbles(ax, data, spec)
+            elif spec.variant == PANELS:
+                handles = _draw_panels(ax, data, spec)
             else:
                 handles = _draw_lines(ax, data, spec)
         elif spec.chart_family == "Bar/Column":
@@ -277,6 +284,14 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
             handles = _draw_heatmap(ax, data, spec)
         elif spec.chart_family == "Statistical":
             handles = _draw_distribution(ax, data, spec)
+        elif spec.chart_family == "Polar":
+            handles = _draw_polar(ax, data, spec)
+        elif spec.chart_family == "Ternary":
+            handles = _draw_ternary(ax, data, spec)
+        elif spec.chart_family == "Energy Diagram":
+            handles = _draw_energy(ax, data, spec)
+        elif spec.chart_family == "Method Comparison":
+            handles = _draw_comparison(ax, data, spec)
         else:  # validate() already rejects this; keep a clear message anyway
             raise ValueError(f"{spec.chart_family} charts are not implemented yet.")
         _decorate(ax, data, spec, handles)
@@ -541,7 +556,7 @@ def _draw_lines(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
     names = [n for _, n in shown]
     sec = set(secondary_series(spec, names))
     ax2 = None
-    if sec:
+    if sec and spec.variant != PANELS:
         ax2 = ax.twinx()
         ax2.patch.set_visible(False)
         ax._pgs_y2 = ax2
@@ -716,6 +731,297 @@ def _violin(ax: Axes, pos: float, v: np.ndarray, look: _Look, gid: str, half_wid
     left = pos - d if both else np.full_like(d, pos)
     ax.fill_betweenx(grid, left, pos + d, facecolor=look.fill, alpha=look.alpha * 0.45,
                      edgecolor=look.color, linewidth=1.0, gid=gid, zorder=2)
+
+
+# -- Stacked panels -------------------------------------------------------------
+
+
+def _draw_panels(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """One panel per series, stacked top to bottom with no gap, sharing X."""
+    shown = _visible_series(data, spec)
+    x = _x_positions(data)
+    n = max(len(shown), 1)
+    ax.set_axis_off()  # the outer axes only frames the panels (and holds the title)
+    ax.patch.set_visible(False)
+    panels = []
+    for k, (i, name) in enumerate(shown):
+        p = ax.inset_axes([0, 1 - (k + 1) / n, 1, 1 / n], sharex=panels[0] if panels else None)
+        p.set_facecolor(spec.style.plot_background)
+        look = _Look(spec, name, i)
+        y = data.values[name].to_numpy(dtype=float)
+        ok = np.isfinite(y)
+        gid = f"series:{name}"
+        if look.line:
+            xs, ys = smooth_curve(x, y) if look.smooth else (x[ok], y[ok])
+            p.plot(xs, ys, gid=gid, **look.line_kw())
+        if look.marker:
+            p.plot(x, y, linestyle="none", gid=gid, **look.marker_kw())
+        _draw_errors(p, data, name, x, y, look, spec)
+        _draw_trendline(p, x, y, name, look, spec)
+        ax.figure._pgs_series_trans[name] = p.transData
+        p._pgs_name = name
+        panels.append(p)
+    ax._pgs_panels = panels
+    return []
+
+
+def _decorate_panels(ax: Axes, panels: list, data: PlotData, spec: ChartSpec) -> None:
+    s, el = spec.style, spec.elements
+    for k, p in enumerate(panels):
+        last = k == len(panels) - 1
+        p.spines["top"].set_visible(False)
+        p.spines["right"].set_visible(False)
+        _apply_axis(p, p.yaxis, spec.y_axis, el.axis_y, "y", numeric=True)
+        p.yaxis.set_major_locator(mpl.ticker.MaxNLocator(4, prune="both" if len(panels) > 1 else None))
+        st = spec.series.get(p._pgs_name)
+        label = (st.display_name if st and st.display_name else p._pgs_name)
+        if el.axis_title_y:
+            t = p.set_ylabel(label, **_text_kw(s.ylabel_font, s.ylabel_color, s.ylabel_bold,
+                                               s.ylabel_italic))
+            if s.ylabel_size:
+                t.set_fontsize(s.ylabel_size)
+        p.grid(el.gridlines_major_y, which="major", axis="y")
+        p.grid(el.gridlines_major_x, which="major", axis="x")
+        p.set_axisbelow(True)
+        if last:
+            _apply_axis(p, p.xaxis, spec.x_axis, el.axis_x, "x", numeric=data.x_is_numeric)
+            if el.axis_title_x:
+                t = p.set_xlabel(s.xlabel or data.x_label,
+                                 **_text_kw(s.xlabel_font, s.xlabel_color, s.xlabel_bold,
+                                            s.xlabel_italic))
+                if s.xlabel_size:
+                    t.set_fontsize(s.xlabel_size)
+                t.set_gid("axis_title_x")
+            if not data.x_is_numeric:
+                _category_ticks(p, data)
+        else:
+            p.tick_params(axis="x", labelbottom=False)
+    ax.figure.align_ylabels(panels)
+
+
+# -- Polar and radar ---------------------------------------------------------------
+
+
+def _draw_polar(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """Polar Line / Scatter: X is the angle in degrees. Radar: X values are the
+    spokes, each series a closed outline (filled for Filled Radar)."""
+    radar = spec.variant in ("Radar", "Filled Radar")
+    n = len(data.values.index)
+    if radar:
+        theta = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        ax.set_xticks(theta)
+        ax.set_xticklabels([_fmt_tick(v) for v in data.values.index])
+        ax.set_theta_offset(np.pi / 2)
+        ax.set_theta_direction(-1)
+    else:
+        theta = np.deg2rad(_x_positions(data).astype(float))
+    handles = []
+    for i, name in _visible_series(data, spec):
+        look = _Look(spec, name, i)
+        r = data.values[name].to_numpy(dtype=float)
+        gid = f"series:{name}"
+        if radar:
+            t, rr = np.r_[theta, theta[:1]], np.r_[r, r[:1]]
+            ax.plot(t, rr, gid=gid, **look.line_kw())
+            ax.plot(theta, r, linestyle="none", gid=gid, marker="o",
+                    markersize=look.marker_size * 0.8, color=look.color)
+            if spec.variant == "Filled Radar":
+                ax.fill(t, rr, color=look.fill, alpha=look.alpha * 0.25, gid=gid)
+        else:
+            if spec.variant == "Polar Line":
+                ok = np.isfinite(r)
+                ax.plot(theta[ok], r[ok], gid=gid, **look.line_kw())
+            if look.marker or spec.variant == "Polar Scatter":
+                ax.plot(theta, r, linestyle="none", gid=gid, marker=look.marker or "o",
+                        markersize=look.marker_size, markerfacecolor=look.marker_fill,
+                        markeredgecolor=look.marker_edge, alpha=look.alpha)
+        ax.figure._pgs_series_trans[name] = ax.transData
+        handles.append(look.legend_handle())
+    ax.grid(True, linewidth=0.6, color="#dddddd")
+    ax.tick_params(labelsize=spec.style.font_size * 0.9)
+    ax.yaxis.set_major_locator(mpl.ticker.MaxNLocator(4))
+    ax.tick_params(axis="y", labelsize=spec.style.font_size * 0.75, labelcolor="#666666")
+    return handles
+
+
+# -- Ternary -----------------------------------------------------------------------
+
+
+def ternary_data(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
+    """The three components (first three Y columns), one row per point."""
+    cols = list(spec.y[:3])
+    keep = cols + ([spec.group] if spec.group and spec.group in df else [])
+    values = df[keep].copy()
+    for c in cols:
+        values[c] = pd.to_numeric(values[c], errors="coerce")
+    before = len(values)
+    values = values.dropna(subset=cols)
+    return PlotData(values=values, errors_plus=None, errors_minus=None, x_label="",
+                    x_is_numeric=True, dropped_rows=before - len(values))
+
+
+def ternary_xy(a, b, c) -> tuple[np.ndarray, np.ndarray]:
+    """Barycentric (a, b, c), any total, to x, y in a unit triangle: A at the top,
+    B bottom-left, C bottom-right."""
+    a, b, c = (np.asarray(v, dtype=float) for v in (a, b, c))
+    total = a + b + c
+    total = np.where(total == 0, np.nan, total)
+    a, c = a / total, c / total
+    return c + a / 2, a * np.sqrt(3) / 2
+
+
+def _draw_ternary(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    a_col, b_col, c_col = spec.y[:3]
+    h = np.sqrt(3) / 2
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+    ax.plot([0, 1, 0.5, 0], [0, 0, h, 0], color="#333333", linewidth=1.0, zorder=1)
+    fs = spec.style.font_size
+    grid = spec.elements.gridlines_major_y or spec.elements.gridlines_major_x
+    for f in np.arange(0.1, 1.0, 0.1):
+        # lines of constant A (horizontal), B and C, with percentage labels on the edges
+        for p0, p1 in ((ternary_xy(f, 1 - f, 0), ternary_xy(f, 0, 1 - f)),
+                       (ternary_xy(1 - f, f, 0), ternary_xy(0, f, 1 - f)),
+                       (ternary_xy(1 - f, 0, f), ternary_xy(0, 1 - f, f))):
+            if grid:
+                ax.plot([p0[0], p1[0]], [p0[1], p1[1]], color="#dddddd", linewidth=0.6, zorder=0.5)
+        lab = f"{f * 100:.0f}"
+        x, y = ternary_xy(f, 0, 1 - f)  # A along the right edge
+        ax.text(x + 0.02, y, lab, fontsize=fs * 0.75, ha="left", va="center", color="#555555")
+        x, y = ternary_xy(1 - f, f, 0)  # B along the left edge
+        ax.text(x - 0.02, y, lab, fontsize=fs * 0.75, ha="right", va="center", color="#555555")
+        x, y = ternary_xy(0, 1 - f, f)  # C along the bottom
+        ax.text(x, y - 0.03, lab, fontsize=fs * 0.75, ha="center", va="top", color="#555555")
+    ax.text(0.5, h + 0.04, a_col, ha="center", va="bottom", fontsize=fs, fontweight="bold")
+    ax.text(-0.04, -0.04, b_col, ha="right", va="top", fontsize=fs, fontweight="bold")
+    ax.text(1.04, -0.04, c_col, ha="left", va="top", fontsize=fs, fontweight="bold")
+    vals = data.values
+    if spec.group and spec.group in vals:
+        parts = [(str(k), g) for k, g in vals.groupby(spec.group, sort=False)]
+    else:
+        parts = [(a_col, vals)]
+    handles = []
+    for i, (name, part) in enumerate(parts):
+        look = _Look(spec, name, i)
+        x, y = ternary_xy(part[a_col], part[b_col], part[c_col])
+        gid = f"series:{name}"
+        if spec.variant == "Ternary Line":
+            ax.plot(x, y, gid=gid, **look.line_kw())
+        ax.plot(x, y, linestyle="none", marker=look.marker or "o", markersize=look.marker_size,
+                markerfacecolor=look.marker_fill, markeredgecolor=look.marker_edge,
+                alpha=look.alpha, gid=gid, zorder=3)
+        handles.append(Line2D([], [], linestyle="none", marker=look.marker or "o",
+                              markerfacecolor=look.marker_fill, markeredgecolor=look.marker_edge,
+                              label=look.label))
+    ax.set_xlim(-0.15, 1.15)
+    ax.set_ylim(-0.12, h + 0.1)
+    return handles
+
+
+# -- Energy level (reaction coordinate) diagram -------------------------------------------
+
+
+def _draw_energy(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """Each X value is a state; a short horizontal bar at each energy, joined by
+    dashed connectors (straight, or smooth S-curves)."""
+    x = np.arange(len(data.values.index), dtype=float)
+    half = 0.3
+    curved = spec.variant.endswith("(Curved Connectors)")
+    fmt = _label_formatter(spec.elements.data_label_format)
+    handles = []
+    for i, name in _visible_series(data, spec):
+        look = _Look(spec, name, i)
+        e = data.values[name].to_numpy(dtype=float)
+        gid = f"series:{name}"
+        ok = np.flatnonzero(np.isfinite(e))
+        for j in ok:
+            ax.plot([x[j] - half, x[j] + half], [e[j], e[j]], color=look.color,
+                    linewidth=max(look.width * 1.6, 2.0), solid_capstyle="butt", gid=gid,
+                    alpha=look.alpha)
+            if spec.elements.data_labels != "none" or len(ok) < 15:
+                ax.annotate(fmt(e[j]), (x[j], e[j]), xytext=(0, 3), textcoords="offset points",
+                            ha="center", va="bottom", fontsize=spec.style.font_size * 0.75,
+                            color=look.color)
+        for j0, j1 in zip(ok[:-1], ok[1:]):
+            x0, x1, y0, y1 = x[j0] + half, x[j1] - half, e[j0], e[j1]
+            if curved:
+                t = np.linspace(0, 1, 40)
+                xs = x0 + (x1 - x0) * t
+                ys = y0 + (y1 - y0) * (1 - np.cos(np.pi * t)) / 2
+            else:
+                xs, ys = [x0, x1], [y0, y1]
+            ax.plot(xs, ys, color=look.color, linewidth=max(0.8, look.width * 0.6),
+                    linestyle=(0, (3, 2)), alpha=look.alpha, gid=gid)
+        ax.figure._pgs_series_trans[name] = ax.transData
+        handles.append(Line2D([], [], color=look.color, linewidth=2.5, label=look.label))
+    ax.set_xticks(x)
+    ax.set_xticklabels([_fmt_tick(v) for v in data.values.index])
+    ax.set_xlim(-0.6, len(x) - 0.4)
+    ax.tick_params(axis="x", length=0)
+    return handles
+
+
+# -- Method comparison: parity and Bland-Altman ----------------------------------------------
+
+
+def _draw_comparison(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    x = _x_positions(data).astype(float)
+    shown = _visible_series(data, spec)
+    handles = []
+    fs = spec.style.font_size
+    if spec.variant == "Parity Plot":
+        lo, hi = np.inf, -np.inf
+        notes = []
+        for i, name in shown:
+            look = _Look(spec, name, i)
+            y = data.values[name].to_numpy(dtype=float)
+            ok = np.isfinite(x) & np.isfinite(y)
+            ax.plot(x[ok], y[ok], linestyle="none", marker=look.marker or "o",
+                    markersize=look.marker_size, markerfacecolor=look.marker_fill,
+                    markeredgecolor=look.marker_edge, alpha=look.alpha, gid=f"series:{name}")
+            ax.figure._pgs_series_trans[name] = ax.transData
+            if ok.sum() > 1:
+                lo, hi = min(lo, x[ok].min(), y[ok].min()), max(hi, x[ok].max(), y[ok].max())
+                resid = y[ok] - x[ok]
+                rmse = float(np.sqrt(np.mean(resid ** 2)))
+                ss = np.sum((x[ok] - x[ok].mean()) ** 2)
+                r2 = 1 - np.sum(resid ** 2) / ss if ss > 0 else float("nan")
+                notes.append(f"{look.label}: R² = {r2:.3f}, RMSE = {rmse:.3g}")
+            handles.append(look.legend_handle())
+        if np.isfinite(lo):
+            pad = (hi - lo) * 0.05 or 1.0
+            lo, hi = lo - pad, hi + pad
+            ax.plot([lo, hi], [lo, hi], color="#555555", linewidth=1.0, linestyle="--",
+                    zorder=0.8, label="y = x")
+            ax.set_xlim(lo, hi)
+            ax.set_ylim(lo, hi)
+            ax.set_aspect("equal", adjustable="box")
+        if notes:
+            ax.text(0.03, 0.97, "\n".join(notes), transform=ax.transAxes, ha="left", va="top",
+                    fontsize=fs * 0.8, bbox=dict(boxstyle="round,pad=0.3", fc="white",
+                                                 ec="#cccccc", alpha=0.9))
+        return handles
+    # Bland-Altman: mean of the two methods vs their difference, bias and 95% limits
+    for i, name in shown:
+        look = _Look(spec, name, i)
+        y = data.values[name].to_numpy(dtype=float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        mean, diff = (x[ok] + y[ok]) / 2, y[ok] - x[ok]
+        ax.plot(mean, diff, linestyle="none", marker=look.marker or "o",
+                markersize=look.marker_size, markerfacecolor=look.marker_fill,
+                markeredgecolor=look.marker_edge, alpha=look.alpha, gid=f"series:{name}")
+        handles.append(look.legend_handle())
+        if diff.size > 1:
+            bias, sd = float(diff.mean()), float(diff.std(ddof=1))
+            for val, text, style in ((bias, f"Mean {bias:.3g}", "-"),
+                                     (bias + 1.96 * sd, f"+1.96 SD {bias + 1.96 * sd:.3g}", "--"),
+                                     (bias - 1.96 * sd, f"−1.96 SD {bias - 1.96 * sd:.3g}", "--")):
+                ax.axhline(val, color=look.color, linewidth=1.0, linestyle=style, alpha=0.8)
+                ax.annotate(text, (1.0, val), xycoords=("axes fraction", "data"),
+                            xytext=(-3, 2), textcoords="offset points", ha="right", va="bottom",
+                            fontsize=fs * 0.75, color=look.color)
+    ax.axhline(0, color="#999999", linewidth=0.6)
+    return handles
 
 
 def _baseline(y: np.ndarray, log: bool) -> float:
@@ -1086,6 +1392,14 @@ _LEGEND_PLACES = {
 
 def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     s, el = spec.style, spec.elements
+    if spec.chart_family in FREE_FORM:
+        _title_and_legend(ax, spec, handles)
+        return
+    panels = getattr(ax, "_pgs_panels", None)
+    if panels:
+        _decorate_panels(ax, panels, data, spec)
+        _title_and_legend(ax, spec, [])
+        return
     horizontal = spec.chart_family == "Bar/Column" and spec.variant.endswith("Bar")
 
     # Axis titles
@@ -1100,9 +1414,17 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     if spec.chart_family == "Statistical":
         y_default = "Count" if spec.variant.startswith("Histogram") else (
             spec.y[0] if spec.group or len(spec.y) == 1 else "Value")
+    if spec.variant == "Bland-Altman":
+        y_default = f"Difference ({ys[0]} − {spec.x})" if len(ys) == 1 else "Difference (Y − X)"
+    elif spec.variant == "Parity Plot" and not y_default:
+        y_default = "Predicted"
+    if spec.chart_family == "Energy Diagram" and not s.ylabel:
+        y_default = "Energy"
     if spec.variant.startswith("100%"):
         y_default = "Share of total"
     cat_title = s.xlabel or data.x_label
+    if spec.variant == "Bland-Altman" and not s.xlabel:
+        cat_title = f"Mean of {spec.x} and {ys[0]}" if len(ys) == 1 else f"Mean of {spec.x} and Y"
     val_title = s.ylabel or y_default
     xlabel, ylabel = (val_title, cat_title) if horizontal else (cat_title, val_title)
     fig = ax.figure
@@ -1122,19 +1444,6 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             if size:
                 label.set_fontsize(size)
             label.set_gid(gid)
-
-    # Chart title (a title placed above a top legend would collide, so pad it)
-    if el.chart_title and s.title:
-        loc = s.title_loc if s.title_loc in ("left", "right", "center") else "center"
-        pad = 6 + (s.font_size * 2.2 if el.legend == "top" and len(handles) > 1 else 0)
-        kw = dict(fontsize=s.title_size or s.font_size * 1.2,
-                  **_text_kw(s.title_font, s.title_color, s.title_bold, s.title_italic))
-        if s.title_xy:
-            ax.text(s.title_xy[0], s.title_xy[1], s.title, transform=ax.figure.transFigure,
-                    ha="center", va="center", gid="title", in_layout=False, clip_on=False, **kw)
-        else:
-            t = ax.set_title(s.title, loc=loc, pad=pad, **kw)
-            t.set_gid("title")
 
     # Axes (Log-Log / Semi-Log variants force a log scale on top of Format Axis)
     from dataclasses import replace
@@ -1162,6 +1471,24 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
         ax.grid(True, which="minor", axis="y", linewidth=0.4, color="#eeeeee")
     ax.set_axisbelow(True)
 
+    _title_and_legend(ax, spec, handles)
+
+
+def _title_and_legend(ax: Axes, spec: ChartSpec, handles: list) -> None:
+    s, el = spec.style, spec.elements
+    # Chart title (a title placed above a top legend would collide, so pad it)
+    if el.chart_title and s.title:
+        loc = s.title_loc if s.title_loc in ("left", "right", "center") else "center"
+        pad = 6 + (s.font_size * 2.2 if el.legend == "top" and len(handles) > 1 else 0)
+        kw = dict(fontsize=s.title_size or s.font_size * 1.2,
+                  **_text_kw(s.title_font, s.title_color, s.title_bold, s.title_italic))
+        if s.title_xy:
+            ax.text(s.title_xy[0], s.title_xy[1], s.title, transform=ax.figure.transFigure,
+                    ha="center", va="center", gid="title", in_layout=False, clip_on=False, **kw)
+        else:
+            t = ax.set_title(s.title, loc=loc, pad=pad, **kw)
+            t.set_gid("title")
+
     # Legend
     if el.legend != "none" and s.legend and len(handles) > 1:
         place = dict(_LEGEND_PLACES.get(el.legend, _LEGEND_PLACES["best"]))
@@ -1173,6 +1500,9 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             place["bbox_to_anchor"] = (0.5, 0.0)
             place["bbox_transform"] = mtransforms.offset_copy(
                 ax.transAxes, fig=ax.figure, y=-below, units="points")
+        if spec.chart_family in FREE_FORM and el.legend in ("best", "right"):
+            # round / triangular plots leave no free corner: sit beside them
+            place = dict(loc="upper left", bbox_to_anchor=(1.04, 1.0), borderaxespad=0)
         if el.legend_xy:  # dragged: top-left corner at that spot
             place = dict(loc="upper left", bbox_to_anchor=tuple(el.legend_xy),
                          bbox_transform=ax.figure.transFigure, borderaxespad=0)
@@ -1514,7 +1844,8 @@ def nearest_point(fig: Figure, x_px: float, y_px: float, data: PlotData, spec: C
     the value off the drawn curve (straight or smoothed) within ``max_px``.
     Returns ``(series, x, y)`` in data coordinates, or ``None``.
     """
-    if not fig.axes or spec.chart_family == "Statistical":
+    if not fig.axes or spec.chart_family in ("Statistical", "Ternary") or \
+            spec.variant == "Bland-Altman":
         return None  # no single curve to read a value from
     x_pos = _x_positions(data)
     best: tuple[float, str, float, float] | None = None
@@ -1624,7 +1955,7 @@ def hit_test(fig: Figure, x_px: float, y_px: float) -> str:
     if ax.yaxis.label.get_text() and ax.yaxis.get_visible() and inside(ax.yaxis.label):
         return "axis_title_y"
 
-    for a in ([ax2] if ax2 is not None else []) + [ax]:  # the top axes first
+    for a in ([ax2] if ax2 is not None else []) + list(getattr(ax, "_pgs_panels", [])) + [ax]:
         found = _series_hit(fig, a, x_px, y_px)
         if found:
             return found

@@ -463,7 +463,7 @@ class FormatPane(QWidget):
                    lambda v: setattr(st, "display_name", v or None), name)
         self._check(sec, "Visible", lambda: st.visible, lambda v: setattr(st, "visible", v))
         if spec.chart_family in ("Line", "X Y (Scatter)") and spec.variant not in (
-                plotter.WATERFALL, "Stacked Area", "Bubble"):
+                plotter.WATERFALL, "Stacked Area", "Bubble", plotter.PANELS):
             on_y2 = name in plotter.secondary_series(spec, self.series_names)
             self._combo(sec, "Plot series on", {"primary": "Primary axis",
                                                 "secondary": "Secondary axis"},

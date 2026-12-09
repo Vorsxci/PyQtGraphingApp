@@ -48,6 +48,7 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Log-Log",
         "Semi-Log (Log Y)",
         "Semi-Log (Log X)",
+        "Stacked Panels (Shared X)",
     ],
     "Bar/Column": [
         "Clustered Column",
@@ -71,13 +72,35 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Violin",
         "Raincloud",
     ],
+    # X = angle in degrees (Polar) or category around the circle (Radar).
+    "Polar": [
+        "Polar Line",
+        "Polar Scatter",
+        "Radar",
+        "Filled Radar",
+    ],
+    # The first three Y columns are the components A, B, C (any total).
+    "Ternary": [
+        "Ternary Scatter",
+        "Ternary Line",
+    ],
+    # X = state (R, TS1, INT, P...); each Y series is one pathway's energies.
+    "Energy Diagram": [
+        "Energy Levels",
+        "Energy Levels (Curved Connectors)",
+    ],
+    # X = reference / method 1, each Y = predicted / method 2.
+    "Method Comparison": [
+        "Parity Plot",
+        "Bland-Altman",
+    ],
 }
 
 #: Families the plotter can draw today.
 IMPLEMENTED_FAMILIES: tuple[str, ...] = tuple(CHART_FAMILIES)
 
 #: Families whose X axis must be numeric.
-NUMERIC_X_FAMILIES: tuple[str, ...] = ("X Y (Scatter)",)
+NUMERIC_X_FAMILIES: tuple[str, ...] = ("X Y (Scatter)", "Method Comparison")
 
 #: Aggregations understood by :mod:`graphsuite.transforms`.
 AGGREGATIONS: tuple[str, ...] = ("none", "mean", "median", "sum", "min", "max", "count", "std")
@@ -420,8 +443,10 @@ class ChartSpec:
 
         if not self.y:
             problems.append("Choose at least one Y column.")
-        if self.group and len(self.y) > 1:
+        if self.group and len(self.y) > 1 and self.chart_family != "Ternary":
             problems.append("Use either a Group column or several Y columns, not both.")
+        if self.chart_family == "Ternary" and len(self.y) < 3:
+            problems.append("Ternary charts need three Y columns (components A, B and C).")
 
         agg = self.transforms.get("aggregate", "none")
         if agg not in AGGREGATIONS:
