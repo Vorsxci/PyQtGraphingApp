@@ -639,10 +639,37 @@ def test_font_toolbar_edits_the_selected_text(window):
     bar.size_box.setEditText("13")
     bar._size_typed()
     assert w.spec.x_axis.tick_label_size == 13
-    w.selection.clear()  # nothing selected: the whole chart's font
-    bar.font_box.setEditText("serif")
-    bar.font_box.lineEdit().editingFinished.emit()
-    assert w.spec.style.font_family == "serif"
     w.undo()
-    assert w.spec.style.font_family != "serif"  # undoable like any change
+    assert w.spec.x_axis.tick_label_size != 13  # undoable like any change
+    w.selection.clear()  # nothing selected: no text to format, so no Font toolbar
+    assert bar.props == {}
     assert step_size(10, True) == 10.5 and step_size(10, False) == 9
+
+
+def test_font_toolbar_shows_only_for_text_and_edits_only_that_text(window):
+    from graphsuite.chart_spec import Annotation
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.annotations.append(Annotation(kind="text", x=0.3, y=0.7, coords="figure", text="Note"))
+    w.render()
+    w.show()
+    try:
+        bar = w.text_bar
+        w.selection.set_target("plot_area")
+        assert not bar.isVisible()  # not text
+        w.selection.set_target("annotation:0")
+        assert bar.isVisible()
+        # typing in the box: the toolbar still edits the box, never the whole chart
+        w.selection.clear()
+        w.annotator.edit_text(0)
+        assert bar.isVisible() and "font" in bar.props
+        bar.font_box.setEditText("serif")
+        bar.font_box.lineEdit().editingFinished.emit()
+        assert w.spec.annotations[0].font == "serif"
+        assert w.spec.style.font_family == "sans-serif" and w.spec.x_axis.tick_label_font is None
+        assert w.selection.target == "annotation:0"  # the box stays selected after typing
+        w.sheets.setCurrentIndex(w.DATA_SHEET)
+        assert not bar.isVisible()
+    finally:
+        w._dirty = False
+        w.hide()

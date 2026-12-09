@@ -346,6 +346,15 @@ class FormatPane(QWidget):
         self._check(sec, "Italic", lambda: getattr(obj, f"{prefix}_italic"),
                     lambda v: setattr(obj, f"{prefix}_italic", v))
 
+    def _match_labels_button(self, opts):
+        from PyQt6.QtWidgets import QPushButton
+
+        b = QPushButton("Labels Match Line Color")
+        b.setToolTip("Give the tick labels the axis line's colour (e.g. all white on a dark chart)")
+        b.clicked.connect(lambda: (setattr(opts, "tick_label_color", opts.line_color), self._emit(),
+                                   self._rebuild()))
+        return b
+
     def _build_axis_title(self, which: str) -> None:
         el, s = self.spec.elements, self.spec.style
         attr = "xlabel" if which == "x" else "ylabel"
@@ -369,6 +378,12 @@ class FormatPane(QWidget):
                     lambda v: setattr(opts, "log_scale", v))
         self._check(sec, "Values in reverse order", lambda: opts.reverse,
                     lambda v: setattr(opts, "reverse", v))
+        sec = self._section("Line")
+        self._color(sec, "Axis line color", lambda: opts.line_color,
+                    lambda c: setattr(opts, "line_color", c), "#000000")
+        self._spin(sec, "Axis line width", 0, 10, 0.25, lambda: opts.line_width or 0,
+                   lambda v: setattr(opts, "line_width", v or None), " pt").setSpecialValueText("Auto")
+        sec.add_row("", self._match_labels_button(opts))
         sec = self._section("Labels")
         fonts = {"": "Same as chart"} | {f: f for f in FONTS}
         self._combo(sec, "Tick label font", fonts, lambda: opts.tick_label_font or "",

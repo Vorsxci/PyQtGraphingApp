@@ -216,6 +216,8 @@ class AxisOptions:
     tick_label_size: float | None = None
     tick_label_color: str | None = None  # None -> chart text colour
     tick_label_font: str | None = None  # None -> chart font
+    line_color: str | None = None  # axis line and tick marks; None -> chart default (black)
+    line_width: float | None = None  # axis line and tick marks (pt); None -> default
 
 
 @dataclass

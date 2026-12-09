@@ -353,6 +353,7 @@ class AnnotationController:
         ed.finished.connect(self.commit_text)
         self.editor, self._editing_index = ed, index
         self._editing_new = new
+        self.w.refresh_text_bar()  # the Font toolbar edits this box
         # Show and focus once the click that opened it has been fully handled; taking
         # focus in the middle of the canvas's mouse press left typing invisible on Windows.
         QTimer.singleShot(0, ed.start)
@@ -389,6 +390,7 @@ class AnnotationController:
         user_h = ed.user_height()
         a.box_height = user_h * px_to_pt if user_h else None
         self.w.render()
+        self.w.selection.set_target(f"annotation:{i}")  # stays selected, as in Office
 
     def _coords_for(self, event) -> tuple[str, float, float]:
         """Data coordinates inside the plot, figure fractions outside it."""

@@ -1,9 +1,9 @@
 """Office-style Font toolbar for the Graph sheet.
 
-It edits the text of whatever is selected on the chart: the chart title, an
-axis title, an axis's numbers, the legend, a text box or a point label. With
-the chart area (or nothing) selected it sets the font of the whole chart.
-Controls a selection has no setting for are greyed out.
+It edits the text that is selected: on the Graph sheet the chart title, an
+axis title, an axis's numbers, the legend, a text box or a point label; on
+the Figure sheet text items. It only shows while text is selected, and
+controls the selection has no setting for are greyed out.
 """
 
 from __future__ import annotations
@@ -69,10 +69,7 @@ def text_props(spec, target: str | None, auto_size: float | None = None) -> dict
                     "bold": attr(a, "bold"), "italic": attr(a, "italic"),
                     "color": attr(a, "color", None), "align": attr(a, "align")}
         return {}
-    if target in (None, "", "chart_area", "plot_area"):  # the whole chart
-        return {"font": attr(s, "font_family", none_is_auto=False),
-                "size": attr(s, "font_size", none_is_auto=False)}
-    return {}
+    return {}  # not text (the chart's own font is in Format › Chart Area)
 
 
 def step_size(size: float, up: bool) -> float:
@@ -108,13 +105,18 @@ class FontColorButton(ColorButton):
 
 
 class TextToolbar(QToolBar):
-    def __init__(self, window) -> None:
-        super().__init__("Font")
-        self.w = window
-        self.setObjectName("FontToolbar")
+    """Font, size, grow/shrink, bold, italic, colour and alignment for the
+    selected text. Shown only while some text is selected (``show_props``
+    with a non-empty dict) and its sheet is on screen."""
+
+    def __init__(self, on_change: Callable[[], None], name: str = "Font") -> None:
+        super().__init__(name)
+        self.on_change = on_change
+        self.setObjectName(f"{name.replace(' ', '')}Toolbar")
         self.setMovable(False)
         self.setIconSize(QSize(18, 18))
         self._updating = False
+        self._sheet_active = False
         self.props: dict[str, Prop] = {}
 
         self.font_box = QComboBox()
@@ -161,7 +163,7 @@ class TextToolbar(QToolBar):
                                checkable=True)
             group.addAction(act)
             self.align_acts[key] = act
-        self.refresh(None)
+        self.show_props({})
 
     def _action(self, text, icon, slot, shortcut=None, checkable=False) -> QAction:
         act = QAction(text, self)
@@ -176,20 +178,16 @@ class TextToolbar(QToolBar):
 
     # -- state ------------------------------------------------------------------
 
-    def _auto_tick_size(self, target) -> float | None:
-        fig = self.w.figure
-        if target in ("x_axis", "y_axis") and fig.axes:
-            axis = fig.axes[0].xaxis if target == "x_axis" else fig.axes[0].yaxis
-            labels = axis.get_ticklabels()
-            return float(labels[0].get_fontsize()) if labels else None
-        return None
+    def set_sheet_active(self, on: bool) -> None:
+        self._sheet_active = on
+        self._update_visible()
 
-    def refresh(self, target: str | None = None) -> None:
-        """Show the settings of ``target`` (the chart's selection)."""
-        spec = getattr(self.w, "spec", None)
-        self.target = target
-        self.props = text_props(spec, target, self._auto_tick_size(target)) if spec else {}
-        p = self.props
+    def _update_visible(self) -> None:
+        self.setVisible(self._sheet_active and bool(self.props))
+
+    def show_props(self, props: dict[str, Prop]) -> None:
+        """Show the settings of the selected text; an empty dict hides the toolbar."""
+        self.props = p = props
         self._updating = True
         try:
             for name, widget in (("font", self.font_box), ("size", self.size_box),
@@ -211,6 +209,7 @@ class TextToolbar(QToolBar):
                 act.setChecked(key == align)
         finally:
             self._updating = False
+        self._update_visible()
 
     # -- changes ------------------------------------------------------------------
 
@@ -220,13 +219,13 @@ class TextToolbar(QToolBar):
         if self.props[name].get() == value:
             return
         self.props[name].set(value)
-        self.w.text_format_changed()
+        self.on_change()
 
     def _size_typed(self) -> None:
         try:
             v = float(self.size_box.currentText().replace(",", "."))
         except ValueError:
-            self.refresh(self.target)
+            self.show_props(self.props)
             return
         if 1 <= v <= 400:
             self._apply("size", v)

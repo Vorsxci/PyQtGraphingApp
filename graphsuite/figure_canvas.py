@@ -70,6 +70,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .icons import set_icon
+from .text_toolbar import Prop, TextToolbar
 from .widgets import ColorButton, checkerboard, put_picture_on_mime
 
 MM = 72 / 25.4  # points per millimetre
@@ -576,6 +577,8 @@ class TextItem(QGraphicsTextItem):
         self.color = "#000000"
         self.size = size
         self.bold = False
+        self.italic = False
+        self.align = "left"  # left | center | right (within the text's width)
         self.family = "Arial"
         self.panel_label = False  # made by "Panel Labels"; replaced when relabelling
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
@@ -589,9 +592,15 @@ class TextItem(QGraphicsTextItem):
         # so convert to keep ``size`` the printed point size.
         f.setPointSizeF(self.size * 72 / _layout_dpi())
         f.setBold(self.bold)
+        f.setItalic(self.italic)
         self.setFont(f)
         self.setDefaultTextColor(QColor(self.color))
-        self.document().setDocumentMargin(1.0)
+        doc = self.document()
+        doc.setDocumentMargin(1.0)
+        opt = doc.defaultTextOption()
+        opt.setAlignment({"center": Qt.AlignmentFlag.AlignHCenter,
+                          "right": Qt.AlignmentFlag.AlignRight}.get(self.align, Qt.AlignmentFlag.AlignLeft))
+        doc.setDefaultTextOption(opt)
 
     def start_editing(self) -> None:
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
@@ -626,7 +635,7 @@ class TextItem(QGraphicsTextItem):
     def to_dict(self) -> dict:
         return {"type": "text", "x": round(self.pos().x(), 3), "y": round(self.pos().y(), 3),
                 "text": self.toPlainText(), "size": self.size, "color": self.color,
-                "bold": self.bold, "family": self.family,
+                "bold": self.bold, "italic": self.italic, "align": self.align, "family": self.family,
                 "width": round(self.textWidth(), 3), "panel_label": self.panel_label}
 
 
@@ -666,6 +675,8 @@ def item_from_dict(d: dict):
         item = TextItem(d.get("text", ""), float(d.get("size", 10)))
         item.color = d.get("color", "#000000")
         item.bold = bool(d.get("bold"))
+        item.italic = bool(d.get("italic"))
+        item.align = d.get("align", "left")
         item.family = d.get("family", "Arial")
         item.panel_label = bool(d.get("panel_label"))
         item.apply_style()
@@ -746,6 +757,7 @@ class FigureTab(QWidget):
     # ------------------------------------------------------------------
 
     def _build_toolbar(self) -> None:
+        self.text_bar = TextToolbar(self._text_bar_changed)  # shown while text is selected
         tb = self.toolbar = QToolBar("Figure")
         tb.setObjectName("FigureToolbar")
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -1653,9 +1665,34 @@ class FigureTab(QWidget):
     # Format panel (page settings, or the selected item's options)
     # ------------------------------------------------------------------
 
+    def _refresh_text_bar(self) -> None:
+        """The Font toolbar edits the selected text items (all of them at once)."""
+        texts = [i for i in self.selected() if isinstance(i, TextItem)]
+        props = {}
+        if texts:
+            def prop(attr, cast=lambda v: v):
+                def set_(v):
+                    for t in texts:
+                        setattr(t, attr, cast(v))
+                return Prop(lambda: getattr(texts[0], attr), set_)
+            props = {"font": prop("family", lambda v: v or "Arial"),
+                     "size": prop("size", float), "bold": prop("bold", bool),
+                     "italic": prop("italic", bool), "color": prop("color", lambda v: v or "#000000"),
+                     "align": prop("align")}
+        self.text_bar.show_props(props)
+
+    def _text_bar_changed(self) -> None:
+        for t in self.selected():
+            if isinstance(t, TextItem):
+                t.apply_style()
+        self._commit()
+        self._rebuild_panel()
+
     def _rebuild_panel(self) -> None:
         if not hasattr(self, "panel_host"):
             return
+        if hasattr(self, "text_bar"):
+            self._refresh_text_bar()
         sel = self.selected()
         w = QWidget()
         form = QFormLayout(w)
