@@ -559,3 +559,21 @@ def test_paste_series(window):
     # no header: generic names
     assert w.paste_series("1\n2\n")
     assert w.current_spec().y[-1].startswith("Series ")
+
+
+def test_copy_keeps_no_fill_transparent(window):
+    import io
+
+    from PIL import Image
+    from PyQt6.QtGui import QGuiApplication
+
+    from graphsuite.widgets import WINDOWS_PNG_MIME
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.style.background = "none"
+    w.render()
+    assert w.copy_graph()
+    md = QGuiApplication.clipboard().mimeData()
+    assert md.hasFormat("image/png") and WINDOWS_PNG_MIME in md.formats()
+    im = Image.open(io.BytesIO(bytes(md.data("image/png"))))
+    assert im.mode == "RGBA" and im.getpixel((1, 1))[3] == 0

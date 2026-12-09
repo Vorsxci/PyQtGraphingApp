@@ -70,6 +70,9 @@ ERROR_BAR_KINDS: dict[str, str] = {
 ERROR_DIRECTIONS: tuple[str, ...] = ("both", "plus", "minus")
 #: How a line's errors are drawn: Excel-style bars, or a shaded band that widens
 #: with the error (the line "bells out" as the stdev grows), or both.
+#: How each error bar ends ("End style").
+ERROR_ENDS: dict[str, str] = {"cap": "Cap", "none": "No cap", "round": "Round", "square": "Square",
+                              "arrow": "Arrow"}
 ERROR_STYLES: dict[str, str] = {"bars": "Bars", "band": "Shaded band", "both": "Bars and band"}
 
 TRENDLINE_KINDS: dict[str, str] = {
@@ -231,8 +234,10 @@ class SeriesStyle:
     error_color: str | None = None  # bars: None -> series colour
     error_width: float | None = None  # bars: line width (pt); None -> half the series line
     error_dash: str = "solid"
-    error_line_cap: str = "flat"  # bars: end of each bar line (round, flat, square)
-    error_cap_size: float = 3.0  # bars: width of the end caps (pt); 0 -> none
+    error_line_cap: str = "flat"  # unused (kept so older project files still load)
+    error_end: str = "cap"  # bars: how each bar ends, one of ERROR_ENDS
+    error_cap_size: float = 3.0  # bars: size of the ends (pt); 0 -> none
+    error_transparency: float = 0.0  # bars: 0..1
     band_color: str | None = None  # band: None -> series colour
     band_transparency: float = 0.75  # band: 0..1
     band_smooth: bool | None = None  # band: None -> smooth when the line is smooth

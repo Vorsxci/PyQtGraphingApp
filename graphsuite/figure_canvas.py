@@ -70,7 +70,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .icons import set_icon
-from .widgets import ColorButton, checkerboard
+from .widgets import ColorButton, checkerboard, put_picture_on_mime
 
 MM = 72 / 25.4  # points per millimetre
 MAX_UNDO = 60
@@ -1078,7 +1078,10 @@ class FigureTab(QWidget):
             rect = rect.united(self.item_rect(i))
         img = self._render_items(sel, rect)
         if img is not None:
-            md.setImageData(img)
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            img.save(buf, "PNG")
+            put_picture_on_mime(md, bytes(buf.data()))
         QGuiApplication.clipboard().setMimeData(md)
         self.status.emit(f"Copied {len(sel)} item{'s' if len(sel) != 1 else ''}")
 

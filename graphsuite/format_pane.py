@@ -30,6 +30,7 @@ from .chart_spec import (
     DATA_LABEL_POSITIONS,
     ERROR_BAR_KINDS,
     ERROR_DIRECTIONS,
+    ERROR_ENDS,
     ERROR_STYLES,
     JOIN_STYLES,
     LEGEND_POSITIONS,
@@ -425,9 +426,11 @@ class FormatPane(QWidget):
                    lambda v: setattr(st, "error_width", v or None), " pt").setSpecialValueText("Auto")
         self._combo(sec, "Error bar dash type", {k: k.capitalize() for k in DASH_STYLES},
                     lambda: st.error_dash, lambda v: setattr(st, "error_dash", v))
-        self._combo(sec, "Error bar cap type", CAP_STYLES, lambda: st.error_line_cap,
-                    lambda v: setattr(st, "error_line_cap", v))
-        self._spin(sec, "End cap size", 0, 20, 0.5, lambda: st.error_cap_size,
+        self._spin(sec, "Error bar transparency", 0, 95, 5, lambda: st.error_transparency * 100,
+                   lambda v: setattr(st, "error_transparency", v / 100), " %", 0)
+        self._combo(sec, "End style", ERROR_ENDS, lambda: st.error_end,
+                    lambda v: setattr(st, "error_end", v))
+        self._spin(sec, "End size", 0, 20, 0.5, lambda: st.error_cap_size,
                    lambda v: setattr(st, "error_cap_size", v), " pt")
         sec.add_row("", QLabel("<b>Shaded band</b>"))
         self._color(sec, "Band color", lambda: st.band_color, lambda c: setattr(st, "band_color", c),

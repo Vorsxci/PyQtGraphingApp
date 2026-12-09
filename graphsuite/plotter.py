@@ -543,15 +543,28 @@ def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarr
     if st.error_style == "band":
         return
     width = st.error_width or max(0.6, look.width * 0.5)
-    cap = _CAPS.get(st.error_line_cap, "butt")
-    eb = ax.errorbar(x, y, yerr=np.vstack([minus, plus]), fmt="none",
-                     ecolor=st.error_color or look.color, alpha=look.alpha, elinewidth=width,
-                     capsize=st.error_cap_size if spec.elements.error_cap else 0,
-                     capthick=width)
+    color = st.error_color or look.color
+    alpha = look.alpha * (1.0 - min(max(st.error_transparency, 0.0), 1.0))
+    end = st.error_end if spec.elements.error_cap else "none"
+    size = st.error_cap_size if end != "none" else 0
+    eb = ax.errorbar(x, y, yerr=np.vstack([minus, plus]), fmt="none", ecolor=color,
+                     alpha=alpha, elinewidth=width, capsize=size, capthick=width)
     _tag(eb, gid)
     for coll in eb[2]:  # the vertical bars
         coll.set_linestyle(DASH_STYLES.get(st.error_dash, "-"))
-        coll.set_capstyle(cap)
+        coll.set_capstyle("butt")
+    for cap in eb[1]:  # the ends: a line (Excel's cap), a dot, a square or an arrowhead
+        if end in ("round", "square", "arrow"):
+            if end == "arrow":
+                above = np.nanmean(cap.get_ydata()) >= np.nanmean(y)
+                marker = "^" if above else "v"
+            else:
+                marker = "o" if end == "round" else "s"
+            cap.set_marker(marker)
+            cap.set_markersize(size)
+            cap.set_markerfacecolor(color)
+            cap.set_markeredgecolor(color)
+            cap.set_markeredgewidth(0.5)
 
 
 def _draw_error_band(ax: Axes, x: np.ndarray, y: np.ndarray, minus: np.ndarray,
