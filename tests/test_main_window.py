@@ -350,7 +350,7 @@ def test_project_save_and_open_round_trip(window, tmp_path, qapp):
         assert w2.render_label.text().startswith("Rendered")
         w2.graph_bar.setCurrentIndex(0)
         assert w2.spec.style.title == "Growth" and w2.spec.series["S2"].error_column == "S2 stdev"
-        assert not w2._dirty and w2.windowTitle() == "study - PubliGraph Suite"
+        assert not w2._dirty and w2.windowTitle() == "study - PubliGraph Studio"
         w2.new_project()
         assert len(w2.registry) == 0 and len(w2.graphs) == 1
     finally:
@@ -727,3 +727,37 @@ def test_error_bars_per_series_in_format_pane(window):
     assert gids == {"errorbars:S1", "errorbars:S3"}
     w._set_element("error_bars", "std_error")  # the chart-wide choice resets every series
     assert w.spec.series["S2"].error_kind is None
+
+
+def test_no_stray_windows_flash(window, qapp):
+    """Selecting elements, undo/redo and tools must not show parentless windows
+    (on Windows they flashed on screen for an instant)."""
+    from PyQt6.QtCore import QEvent, QObject
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.show()
+    shown = []
+
+    class Spy(QObject):
+        def eventFilter(self, obj, ev):
+            if ev.type() == QEvent.Type.Show and getattr(obj, "isWindow", lambda: False)() \
+                    and obj is not w:
+                shown.append(type(obj).__name__)
+            return False
+
+    spy = Spy()
+    qapp.installEventFilter(spy)
+    try:
+        for t in ("series:S1", "errorbars:S2", "x_axis", "title", "legend", "chart_area"):
+            w.open_format(t)
+        w.undo()
+        w.redo()
+        for tool in ("crosshair", "pen", None):
+            w.tool_palette.set_active(tool)
+        w.render()
+        qapp.processEvents()
+    finally:
+        qapp.removeEventFilter(spy)
+        w._dirty = False
+        w.hide()
+    assert shown == []

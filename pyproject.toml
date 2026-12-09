@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graphsuite"
-version = "0.26.0"
-description = "PubliGraph Suite: publication-quality charts from CSV files (PyQt + matplotlib)."
+version = "0.27.0"
+description = "PubliGraph Studio: publication-quality charts from CSV files (PyQt + matplotlib)."
 requires-python = ">=3.10"
 dependencies = [
     "PyQt6>=6.5",

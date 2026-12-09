@@ -1,4 +1,4 @@
-"""Application entry point: ``python -m graphsuite``, ``graphsuite`` or PubliGraphSuite.exe."""
+"""Application entry point: ``python -m graphsuite``, ``graphsuite`` or PubliGraphStudio.exe."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def _install_error_dialog() -> None:
         try:
             from PyQt6.QtWidgets import QMessageBox
 
-            box = QMessageBox(QMessageBox.Icon.Critical, "PubliGraph Suite error", str(exc) or exc_type.__name__)
+            box = QMessageBox(QMessageBox.Icon.Critical, "PubliGraph Studio error", str(exc) or exc_type.__name__)
             box.setDetailedText(text)
             box.exec()
         except Exception:
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     from .main_window import MainWindow
 
     app = QApplication(argv)
-    app.setApplicationName("PubliGraph Suite")
+    app.setApplicationName("PubliGraph Studio")
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
     _install_error_dialog()

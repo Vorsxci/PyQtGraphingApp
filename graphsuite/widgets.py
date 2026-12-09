@@ -67,17 +67,19 @@ class CollapsibleSection(QWidget):
         self.toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.toggle.toggled.connect(self.set_expanded)
 
-        self.body = QWidget()
+        # Parented from the start: a parentless widget made visible is its own
+        # top-level window, which flashed on screen (Windows) for an instant.
+        self.body = QWidget(self)
         self.form = QFormLayout(self.body)
         self.form.setContentsMargins(18, 2, 4, 8)
         self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.body.setVisible(expanded)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(self.toggle)
         lay.addWidget(self.body)
+        self.body.setVisible(expanded)
 
     def set_expanded(self, on: bool) -> None:
         self.toggle.setChecked(on)

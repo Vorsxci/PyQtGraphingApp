@@ -101,6 +101,8 @@ from .table_finder import TableRegion
 from .tools import AnnotationController, ToolPalette
 
 NONE = "(none)"
+#: Name before the rename to PubliGraph Studio; its data folder (AutoRecover) is kept.
+LEGACY_APP_NAME = "PubliGraph Suite"
 ROW_INDEX = "(row number)"
 
 ELEMENT_NAMES = {
@@ -598,6 +600,8 @@ class MainWindow(QMainWindow):
     def recovery_path() -> Path:
         from PyQt6.QtCore import QStandardPaths
         base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+        if base:  # the folder kept its pre-rename name, so recovered work is still found
+            base = str(Path(base).parent / LEGACY_APP_NAME)
         return Path(base or Path.home() / ".publigraph") / "AutoRecover" / f"recovered{EXTENSION}"
 
     def _autorecover(self) -> None:
@@ -624,7 +628,7 @@ class MainWindow(QMainWindow):
             return False
         answer = QMessageBox.question(
             self, "Recover unsaved work?",
-            "PubliGraph Suite closed before your last changes were saved. "
+            "PubliGraph Studio closed before your last changes were saved. "
             "Open the automatic backup?",
             QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Discard)
         if answer != QMessageBox.StandardButton.Open:
@@ -1685,7 +1689,7 @@ class MainWindow(QMainWindow):
 
     def _update_title(self) -> None:
         name = self.project_path.stem if self.project_path else "Untitled"
-        self.setWindowTitle(f"{'*' if self._dirty else ''}{name} - PubliGraph Suite")
+        self.setWindowTitle(f"{'*' if self._dirty else ''}{name} - PubliGraph Studio")
 
     def to_project(self) -> Project:
         self._stash_graph()

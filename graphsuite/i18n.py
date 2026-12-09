@@ -398,7 +398,7 @@ _ROWS: list[tuple[str, str, str]] = [
     ("Open Download Page", "ダウンロード ページを開く", "打开下载页面"),
     ("Update available", "更新プログラムがあります", "有可用更新"),
     ("Copy System Info", "システム情報をコピー", "复制系统信息"),
-    ("About PubliGraph Suite", "PubliGraph Suite について", "关于 PubliGraph Suite"),
+    ("About PubliGraph Studio", "PubliGraph Studio について", "关于 PubliGraph Studio"),
     ("Version", "バージョン", "版本"),
     ("Created by", "作成者", "作者"),
     ("Operating system", "OS", "操作系统"),

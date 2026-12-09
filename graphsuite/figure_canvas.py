@@ -1610,7 +1610,7 @@ class FigureTab(QWidget):
         out = ['<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
                f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
                f'version="1.1" width="{W / MM:.3f}mm" height="{H / MM:.3f}mm" viewBox="0 0 {W:.3f} {H:.3f}">',
-               "<title>PubliGraph Suite figure</title>"]
+               "<title>PubliGraph Studio figure</title>"]
         if self.page.background != "none":
             out.append(f'<rect x="0" y="0" width="{W:.3f}" height="{H:.3f}" fill="{self.page.background}"/>')
         items = self.items()

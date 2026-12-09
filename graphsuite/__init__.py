@@ -1,7 +1,7 @@
-"""PubliGraph Suite: publication-quality charts from CSV files (PyQt + matplotlib).
+"""PubliGraph Studio: publication-quality charts from CSV files (PyQt + matplotlib).
 
 The non-GUI modules (``chart_spec``, ``data_loader``, ``transforms``,
 ``plotter``) never import Qt, so they can be used from scripts and tests.
 """
 
-__version__ = "0.26.0"
+__version__ = "0.27.0"

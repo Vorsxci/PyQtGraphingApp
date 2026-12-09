@@ -32,20 +32,20 @@ jobs:
           if (-not $v) { Write-Error "No __version__ found"; exit 1 }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Version $v"
-      - name: Build PubliGraphSuite.exe
+      - name: Build PubliGraphStudio.exe
         shell: cmd
         run: build_exe.bat ci
       - name: Smoke test (start the exe, open a CSV, make sure it is still running after 15 s)
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\PubliGraphSuite\PubliGraphSuite.exe -ArgumentList "examples\monthly_sales.csv" -PassThru
+          $p = Start-Process -FilePath dist\PubliGraphStudio\PubliGraphStudio.exe -ArgumentList "examples\monthly_sales.csv" -PassThru
           Start-Sleep -Seconds 15
-          if ($p.HasExited) { Write-Error "PubliGraphSuite.exe exited early with code $($p.ExitCode)"; exit 1 }
+          if ($p.HasExited) { Write-Error "PubliGraphStudio.exe exited early with code $($p.ExitCode)"; exit 1 }
           Stop-Process -Id $p.Id
       - name: Self-test (every export format, figure graphs, clipboard)
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\PubliGraphSuite\PubliGraphSuite.exe -ArgumentList "--self-test","examples\replicate_timecourse.csv","selftest-out" -PassThru -Wait
+          $p = Start-Process -FilePath dist\PubliGraphStudio\PubliGraphStudio.exe -ArgumentList "--self-test","examples\replicate_timecourse.csv","selftest-out" -PassThru -Wait
           Get-Content selftest-out\self-test.log
           if ($p.ExitCode -ne 0) { Write-Error "Self-test failed"; exit 1 }
       - name: Build installer (Inno Setup)
@@ -62,23 +62,23 @@ jobs:
       - name: Test installer (silent install, self-test the installed app, uninstall)
         shell: pwsh
         run: |
-          $setup = "dist\installer\PubliGraphSuite-Setup-${{ steps.version.outputs.version }}.exe"
+          $setup = "dist\installer\PubliGraphStudio-Setup-${{ steps.version.outputs.version }}.exe"
           $dir = "$env:RUNNER_TEMP\PubliGraphInstall"
           $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=$dir","/LOG=$env:RUNNER_TEMP\setup.log" -PassThru -Wait
           if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; Write-Error "Installer failed ($($p.ExitCode))"; exit 1 }
           if (-not (Test-Path "$dir\unins000.exe")) { Write-Error "No uninstaller"; exit 1 }
-          $p = Start-Process -FilePath "$dir\PubliGraphSuite.exe" -ArgumentList "--self-test","examples\replicate_timecourse.csv","installed-out" -PassThru -Wait
+          $p = Start-Process -FilePath "$dir\PubliGraphStudio.exe" -ArgumentList "--self-test","examples\replicate_timecourse.csv","installed-out" -PassThru -Wait
           Get-Content installed-out\self-test.log
           if ($p.ExitCode -ne 0) { Write-Error "Installed self-test failed"; exit 1 }
           $p = Start-Process -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru -Wait
           if ($p.ExitCode -ne 0) { Write-Error "Uninstall failed ($($p.ExitCode))"; exit 1 }
       - uses: actions/upload-artifact@v4
         with:
-          name: PubliGraphSuite-windows
-          path: dist/PubliGraphSuite/
+          name: PubliGraphStudio-windows
+          path: dist/PubliGraphStudio/
       - uses: actions/upload-artifact@v4
         with:
-          name: PubliGraphSuite-installer
+          name: PubliGraphStudio-installer
           path: dist/installer/*.exe
 
   release:
@@ -108,20 +108,24 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.check.outputs.exists == 'false'
         with:
-          name: PubliGraphSuite-installer
+          name: PubliGraphStudio-installer
           path: installer
       - uses: actions/download-artifact@v4
         if: steps.check.outputs.exists == 'false'
         with:
-          name: PubliGraphSuite-windows
-          path: portable/PubliGraphSuite
+          name: PubliGraphStudio-windows
+          path: portable/PubliGraphStudio
       - name: Publish release
         if: steps.check.outputs.exists == 'false'
         run: |
-          (cd portable && zip -qr "../PubliGraphSuite-$VERSION-portable.zip" PubliGraphSuite)
+          (cd portable && zip -qr "../PubliGraphStudio-$VERSION-portable.zip" PubliGraphStudio)
+          # Versions up to 0.26.0 (named PubliGraph Suite) only look for
+          # PubliGraphSuite-Setup-*.exe, so the same installer goes up under that name too.
+          cp "installer/PubliGraphStudio-Setup-$VERSION.exe" "installer/PubliGraphSuite-Setup-$VERSION.exe"
           gh release create "v$VERSION" \
+            "installer/PubliGraphStudio-Setup-$VERSION.exe" \
             "installer/PubliGraphSuite-Setup-$VERSION.exe" \
-            "PubliGraphSuite-$VERSION-portable.zip" \
+            "PubliGraphStudio-$VERSION-portable.zip" \
             --target "$GITHUB_SHA" \
-            --title "PubliGraph Suite $VERSION" \
+            --title "PubliGraph Studio $VERSION" \
             --generate-notes

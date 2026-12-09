@@ -1,6 +1,6 @@
 @echo off
-rem Builds dist\PubliGraphSuite\PubliGraphSuite.exe. Double-click this file, or run
-rem "build_exe.bat onefile" for a single self-contained dist\PubliGraphSuite.exe.
+rem Builds dist\PubliGraphStudio\PubliGraphStudio.exe. Double-click this file, or run
+rem "build_exe.bat onefile" for a single self-contained dist\PubliGraphStudio.exe.
 setlocal
 cd /d "%~dp0"
 
@@ -22,9 +22,9 @@ echo Building ...
 
 echo.
 if defined GRAPHSUITE_ONEFILE (
-    echo Done: %CD%\dist\PubliGraphSuite.exe
+    echo Done: %CD%\dist\PubliGraphStudio.exe
 ) else (
-    echo Done: %CD%\dist\PubliGraphSuite\PubliGraphSuite.exe
+    echo Done: %CD%\dist\PubliGraphStudio\PubliGraphStudio.exe
 )
 echo Right-click the exe to pin it to the taskbar or create a shortcut.
 if "%~1"=="" pause

@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
 
 from . import __version__, i18n, theme
 
-APP_NAME = "PubliGraph Suite"
+APP_NAME = "PubliGraph Studio"
 CREATOR = "Lucas (GitHub: Vorsxci)"
 HOMEPAGE = "https://github.com/Vorsxci/PyQtGraphingApp"
 
@@ -196,7 +196,7 @@ def build_settings_menu(window) -> QMenu:
     window.act_autorecover = QAction("AutoRecover (save a backup every 2 minutes)", menu, checkable=True)
     window.act_autorecover.setChecked(settings.value("autorecover", True) not in (False, "false", "0", 0))
     window.act_autorecover.setToolTip(
-        "If PubliGraph Suite or Windows closes unexpectedly, offer your unsaved work back next time")
+        "If PubliGraph Studio or Windows closes unexpectedly, offer your unsaved work back next time")
     window.act_autorecover.toggled.connect(lambda v: settings.setValue("autorecover", bool(v)))
     menu.addAction(window.act_autorecover)
     menu.addAction(window.act_click_format)
