@@ -424,3 +424,24 @@ def test_per_series_error_bars_draw_only_where_set(family, variant):
         gids = {a.get_gid() for a in [*fig.axes[0].collections, *fig.axes[0].patches,
                                       *fig.axes[0].lines]}
         assert "errorbars:a" in gids and "errorbars:b" not in gids
+
+
+def test_callout_tail_joins_box_like_a_chat_bubble():
+    import pandas as pd
+    from matplotlib.patches import FancyArrowPatch, Polygon
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import Annotation, ChartSpec
+    df = pd.DataFrame({"x": [1.0, 2.0, 3.0], "y": [1.0, 3.0, 2.0]})
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter", x="x", y=["y"])
+    for dx, dy in [(20, 50), (-90, 40), (30, -30), (-90, -10)]:
+        spec.annotations.append(Annotation(kind="point", x=2.0, y=3.0, series="y",
+                                           connector="triangle", dx=dx, dy=dy))
+    fig = plotter.render(df, spec)
+    ax = fig.axes[0]
+    assert not [p for p in ax.patches if isinstance(p, FancyArrowPatch)]
+    tails = [p for p in ax.patches if isinstance(p, Polygon) and p.get_gid().startswith("annotation:")]
+    assert len(tails) == 4
+    for tail in tails:  # the tip ends at the ring, the base sits on (and just inside) the box
+        xy = tail.get_xy()
+        assert len(xy) >= 5

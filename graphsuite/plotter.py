@@ -1093,16 +1093,52 @@ def _draw_point_label(fig: Figure, ax: Axes, trans, a, gid: str, data: PlotData,
     gap_y = max(0.0, dy - h, -dy)
     if a.connector == "none" or (gap_x ** 2 + gap_y ** 2) ** 0.5 < 12:
         return
+    shrink = (ring / 2 + a.ring_width / 2 + 1.5) if a.ring and ring > 0 else 2.0
+    if a.connector == "triangle":
+        _draw_bubble_tail(ax, at_point, dx, dy, w, h, gap_x, gap_y, shrink, size, color, gid)
+        return
     cx, cy = (dx + w / 2) / 72, (dy - h / 2) / 72
-    style = {"line": "-", "arrow": "-|>,head_length=0.5,head_width=0.25",
-             "triangle": "wedge,tail_width=1.6,shrink_factor=0.5"}.get(a.connector, "-")
+    style = {"line": "-", "arrow": "-|>,head_length=0.5,head_width=0.25"}.get(a.connector, "-")
     kw = dict(arrowstyle=style, posA=(cx, cy), posB=(0, 0), transform=at_point, patchA=box,
               shrinkA=0,
-              shrinkB=(ring / 2 + a.ring_width / 2 + 1.5) if a.ring and ring > 0 else 2.0, mutation_scale=size * 1.2, color=color,
+              shrinkB=shrink, mutation_scale=size * 1.2, color=color,
               lw=0.8, clip_on=False, zorder=6.05, gid=gid, in_layout=False)
-    if a.connector == "triangle":
-        kw.update(fc="white", ec=color, shrinkB=0)
     ax.add_artist(FancyArrowPatch(**kw))
+
+
+def _draw_bubble_tail(ax: Axes, at_point, dx: float, dy: float, w: float, h: float,
+                      gap_x: float, gap_y: float, shrink: float, size: float,
+                      color: str, gid: str) -> None:
+    """Speech-bubble tail: a wedge from the box edge facing the point to the point.
+    Its fill covers the box border where they meet, so box and tail read as one
+    outline, like a chat bubble. All values in points; (0, 0) is the point."""
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Polygon
+
+    corner = 0.03 * 72  # the box's rounding size
+    if gap_y >= gap_x:  # point below or above: tail on the bottom or top edge
+        edge, lo, hi = (dy - h if dy - h > 0 else dy), dx, dx + w
+    else:  # point left or right: tail on the left or right edge
+        edge, lo, hi = (dx if dx > 0 else dx + w), dy - h, dy
+    half = min(max(size * 0.8, 5.0), (hi - lo) / 3)
+    mid = min(max(0.0, lo + corner + half), hi - corner - half)
+    inward = 1.0 if (edge == dy - h and gap_y >= gap_x) or (edge == dx and gap_y < gap_x) else -1.0
+    if gap_y >= gap_x:
+        b1, b2 = (mid - half, edge), (mid + half, edge)
+        in1, in2 = (b1[0], edge + inward), (b2[0], edge + inward)
+    else:
+        b1, b2 = (edge, mid - half), (edge, mid + half)
+        in1, in2 = (edge + inward, b1[1]), (edge + inward, b2[1])
+    bx, by = (b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2
+    dist = max((bx ** 2 + by ** 2) ** 0.5, 1e-6)
+    tip = (bx / dist * min(shrink, dist * 0.5), by / dist * min(shrink, dist * 0.5))
+    pts = lambda *ps: [(x / 72, y / 72) for x, y in ps]  # noqa: E731
+    fill = Polygon(pts(in1, b1, tip, b2, in2), closed=True, transform=at_point, fc="white",
+                   ec="none", clip_on=False, zorder=6.15, gid=gid, in_layout=False)
+    ax.add_patch(fill)
+    xs, ys = zip(*pts(b1, tip, b2))
+    ax.add_line(Line2D(xs, ys, transform=at_point, color=color, lw=0.7, solid_joinstyle="miter",
+                       clip_on=False, zorder=6.16, gid=gid))
 
 
 def text_size_pt(text: str, size: float, weight: str = "normal",

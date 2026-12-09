@@ -790,6 +790,15 @@ class MainWindow(QMainWindow):
     def _dataset_changed(self, key: str, keep_selection: bool = False) -> None:
         if self._updating or key not in self.registry:
             return
+        if key != self.spec.dataset_key and not self._confirm_annotations():
+            return
+        self._annotations_confirmed = True  # the mapping change below asks no more
+        try:
+            self._switch_dataset(key, keep_selection)
+        finally:
+            self._annotations_confirmed = False
+
+    def _switch_dataset(self, key: str, keep_selection: bool) -> None:
         df = self.registry.get(key)
         cols = [str(c) for c in df.columns]
         nums = numeric_columns(df)
@@ -857,6 +866,10 @@ class MainWindow(QMainWindow):
         y = self._selected_y()
         if group not in ("", NONE) and len(y) > 1:
             y = y[:1]  # group-by plots one measure split by group
+        mapping = (self.dataset_combo.currentText() or None, None if x in ("", ROW_INDEX) else x,
+                   y, None if group in ("", NONE) else group)
+        if mapping != (s.dataset_key, s.x, s.y, s.group) and not self._confirm_annotations():
+            return
         s.dataset_key = self.dataset_combo.currentText() or None
         s.x = None if x in ("", ROW_INDEX) else x
         s.y = y
@@ -864,6 +877,49 @@ class MainWindow(QMainWindow):
         s.transforms["aggregate"] = self.agg_combo.currentText()
         s.transforms["sort_x"] = self.sort_check.isChecked()
         self.schedule_render()
+
+    def _confirm_annotations(self) -> bool:
+        """Before the graph switches to other data or series: if it has drawings,
+        text boxes or pinned points (which would no longer match), ask whether to
+        keep or clear them. False (and the old selection back) means cancel."""
+        anns = self.spec.annotations
+        if not anns or getattr(self, "_annotations_confirmed", False):
+            return True
+        if getattr(self, "_annotations_kept", None) == (id(self.spec), len(anns)):
+            return True  # already said Keep for these on this graph
+        if getattr(self, "_annotations_cancelled", False):
+            return False  # more signals from the same cancelled change
+        choice = self.ask_keep_annotations(len(anns))
+        if choice == "cancel":
+            self._annotations_cancelled = True
+
+            def put_back() -> None:  # the old selection back in the Data panel
+                self._annotations_cancelled = False
+                self._sync_widgets_from_spec()
+            QTimer.singleShot(0, put_back)
+            return False
+        if choice == "clear":
+            anns.clear()
+            if self.selection.target and self.selection.target.startswith("annotation:"):
+                self.selection.clear()
+            self._annotations_kept = None
+        else:
+            self._annotations_kept = (id(self.spec), len(anns))
+        return True
+
+    def ask_keep_annotations(self, n: int) -> str:
+        """'keep', 'clear' or 'cancel' (tests replace this)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Change data")
+        box.setText("This graph has drawings, text boxes or pinned points.")
+        box.setInformativeText("They may not match the new data. Keep them or clear them?")
+        keep = box.addButton("Keep", QMessageBox.ButtonRole.AcceptRole)
+        clear = box.addButton("Clear", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(keep)
+        box.exec()
+        return {keep: "keep", clear: "clear"}.get(box.clickedButton(), "cancel")
 
     def current_spec(self) -> ChartSpec:
         """The spec being edited (with the latest data mapping applied)."""

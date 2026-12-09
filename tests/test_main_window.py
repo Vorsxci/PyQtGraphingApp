@@ -761,3 +761,45 @@ def test_no_stray_windows_flash(window, qapp):
         w._dirty = False
         w.hide()
     assert shown == []
+
+
+def test_switching_data_asks_to_keep_or_clear_annotations(window, qapp):
+    from graphsuite.chart_spec import Annotation
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.annotations.append(Annotation(kind="point", x=60, y=70, series="S1"))
+    asked = []
+    answer = ["cancel"]
+    w.ask_keep_annotations = lambda n: (asked.append(n), answer[0])[1]
+
+    def pick(names):  # one click's worth of selection change
+        from PyQt6.QtCore import QItemSelection, QItemSelectionModel
+        sel = QItemSelection()
+        for i in range(w.y_list.count()):
+            if w.y_list.item(i).text() in names:
+                idx = w.y_list.model().index(i, 0)
+                sel.select(idx, idx)
+        w.y_list.selectionModel().select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+
+    pick(["S1"])  # cancel: the graph keeps its series and the list goes back
+    qapp.processEvents()
+    assert asked == [1] and w.spec.y == ["S1", "S2", "S3"]
+    assert w._selected_y() == ["S1", "S2", "S3"]
+    answer[0] = "keep"
+    pick(["S1"])
+    assert w.spec.y == ["S1"] and len(w.spec.annotations) == 1
+    pick(["S1", "S2"])  # already kept: no second question
+    assert len(asked) == 2 and w.spec.y == ["S1", "S2"]
+    w.spec.annotations.append(Annotation(kind="text", x=0.5, y=0.5, coords="figure", text="hi"))
+    w.render()
+    answer[0] = "clear"
+    pick(["S2"])
+    w.render()
+    assert len(asked) == 3 and w.spec.annotations == [] and w.spec.y == ["S2"]
+    pick(["S3"])  # nothing left to ask about
+    assert len(asked) == 3
+    w.render()
+    w.undo()  # back to S2 alone
+    w.undo()  # back before the clear
+    assert len(w.spec.annotations) == 2  # undo brings cleared ones back
+    w._dirty = False
