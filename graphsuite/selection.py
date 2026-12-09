@@ -153,11 +153,18 @@ class SelectionController:
     def set_target(self, target: str | None) -> None:
         self.target = target
         self.redraw()
+        self._tell_font_bar()
 
     def clear(self) -> None:
         self.target = None
         self._drag = None
         self.redraw()
+        self._tell_font_bar()
+
+    def _tell_font_bar(self) -> None:
+        bar = getattr(self.w, "text_bar", None)
+        if bar is not None:
+            bar.refresh(self.target)
 
     def _remove_overlay(self) -> None:
         for a in self._artists:

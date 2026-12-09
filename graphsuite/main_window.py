@@ -94,6 +94,7 @@ from .project import (
 )
 from .chart_canvas import ChartCanvas, ChartFrame
 from .selection import SelectionController, is_ring
+from .text_toolbar import TextToolbar
 from .table_finder import TableRegion
 from .tools import AnnotationController, ToolPalette
 
@@ -243,7 +244,7 @@ class MainWindow(QMainWindow):
             tb.setMovable(False)
             self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
         self.sheet_toolbars = {self.DATA_SHEET: self.data_tab.toolbar,
-                               self.GRAPH_SHEET: self.graph_toolbar,
+                               self.GRAPH_SHEET: (self.graph_toolbar, self.text_bar),
                                self.FIGURE_SHEET: self.figure_tab.toolbar}
         self.sheets.setCurrentIndex(self.GRAPH_SHEET)
         self._format_was_visible = True
@@ -400,6 +401,9 @@ class MainWindow(QMainWindow):
         gbar.addWidget(self.chart_label)
         gbar.addSeparator()
         gbar.addAction(self.act_export)
+        # Office-style Font toolbar: edits the selected text on the chart
+        self.text_bar = TextToolbar(self)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.text_bar)
 
         self.act_undo = QAction("Undo", self)
         self.act_undo.setShortcuts([QKeySequence.StandardKey.Undo])
@@ -989,6 +993,13 @@ class MainWindow(QMainWindow):
         if not self.format_dock.isHidden():
             self.open_format(target)
 
+    def text_format_changed(self) -> None:
+        """The Font toolbar changed the selected text: redraw and update the pane."""
+        target = self.selection.target
+        self.render()
+        if not self.format_dock.isHidden():
+            self.format_pane.select(target or "chart_area", rebuild_always=True)
+
     def set_error_style(self, style: str, names: list[str] | None = None) -> None:
         """Draw errors as bars, a shaded band that widens with the error, or both."""
         for name in names or list(self.spec.y):
@@ -1336,8 +1347,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _show_sheet_toolbar(self, index: int) -> None:
-        for i, tb in self.sheet_toolbars.items():
-            tb.setVisible(i == index)
+        for i, bars in self.sheet_toolbars.items():
+            for tb in bars if isinstance(bars, tuple) else (bars,):
+                tb.setVisible(i == index)
 
     def createPopupMenu(self):  # noqa: N802 - no "hide toolbar" menu on right-click
         return None
@@ -1716,6 +1728,7 @@ class MainWindow(QMainWindow):
             return
         self.last_data = data
         self.selection.redraw()  # the selection box follows the redrawn element
+        self.text_bar.refresh(self.selection.target)
         self._generation += 1
         self.nav_toolbar.update()  # old zoom history belongs to the previous drawing
         self.canvas.draw_idle()

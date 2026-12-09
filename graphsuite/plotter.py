@@ -869,8 +869,9 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
             size = a.size or fs
             weight = "bold" if a.bold else "normal"
             text = a.text
+            family = a.font or spec.style.font_family
             if a.box_width:
-                text = wrap_text(text, a.box_width, size, weight, spec.style.font_family)
+                text = wrap_text(text, a.box_width, size, weight, family)
             bbox = None
             if a.box and a.box_width:
                 # A box of the size the user dragged it to (at least tall enough for
@@ -887,9 +888,13 @@ def _draw_annotations(fig: Figure, ax: Axes, data: PlotData, spec: ChartSpec) ->
             elif a.box:
                 bbox = dict(boxstyle="square,pad=0.3", fc="white", ec=a.color or "#333333", lw=0.8)
             # (x, y) is the top-left corner of the text box, as in Office apps.
-            t = ax.text(a.x, a.y, text, transform=trans, fontsize=size,
-                        color=a.color or "#000000", fontweight=weight, ha="left", va="top",
-                        linespacing=1.25, clip_on=False, bbox=bbox, zorder=6)
+            ha = a.align if a.align in ("left", "center", "right") and a.box_width else "left"
+            shift = {"left": 0.0, "center": 0.5, "right": 1.0}[ha] * (a.box_width or 0.0)
+            place = mtransforms.offset_copy(trans, fig=fig, x=shift, y=0, units="points") if shift else trans
+            t = ax.text(a.x, a.y, text, transform=place, fontsize=size,
+                        color=a.color or "#000000", fontweight=weight, ha=ha, va="top",
+                        multialignment=ha, linespacing=1.25, clip_on=False, bbox=bbox, zorder=6,
+                        fontstyle="italic" if a.italic else "normal", fontfamily=family)
             t.set_gid(gid)
 
 
@@ -906,10 +911,11 @@ def point_label_box(a, spec: ChartSpec, data: PlotData | None = None
     text = a.text or format_point_label(a.x, a.y, data)
     pad = POINT_LABEL_PAD
     if a.box_width:
-        text = wrap_text(text, max(4.0, a.box_width - 2 * pad), size, weight, spec.style.font_family)
+        text = wrap_text(text, max(4.0, a.box_width - 2 * pad), size, weight,
+                         a.font or spec.style.font_family)
         w = a.box_width
     else:
-        w = text_size_pt(text, size, weight, spec.style.font_family)[0] + 2 * pad
+        w = text_size_pt(text, size, weight, a.font or spec.style.font_family)[0] + 2 * pad
     natural_h = (text.count("\n") + 1) * size * 1.25 + 2 * pad
     h = max(a.box_height or 0.0, natural_h)
     dx = 6.0 if a.dx is None else a.dx
@@ -939,9 +945,13 @@ def _draw_point_label(fig: Figure, ax: Axes, trans, a, gid: str, data: PlotData,
                          gid=gid, in_layout=False)
     ax.add_artist(box)
     pad = POINT_LABEL_PAD
-    t = ax.text((dx + pad) / 72, (dy - pad) / 72, text, transform=at_point, fontsize=size,
-                color=color, fontweight="bold" if a.bold else "normal", ha="left", va="top",
-                linespacing=1.25, clip_on=False, zorder=6.2, in_layout=False)
+    ha = a.align if a.align in ("left", "center", "right") else "left"
+    tx = {"left": dx + pad, "center": dx + w / 2, "right": dx + w - pad}[ha]
+    t = ax.text(tx / 72, (dy - pad) / 72, text, transform=at_point, fontsize=size,
+                color=color, fontweight="bold" if a.bold else "normal", ha=ha, va="top",
+                multialignment=ha, linespacing=1.25, clip_on=False, zorder=6.2, in_layout=False,
+                fontstyle="italic" if a.italic else "normal",
+                fontfamily=a.font or spec.style.font_family)
     t.set_gid(gid)
     # Connector, only when the box has been moved away from the point.
     gap_x = max(0.0, dx, -(dx + w))

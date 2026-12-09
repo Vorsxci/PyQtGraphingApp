@@ -495,10 +495,14 @@ def test_toolbars_follow_the_sheet(window):
     w = window
     w.show()
     try:
-        for sheet, tb in w.sheet_toolbars.items():
+        def bars(v):
+            return v if isinstance(v, tuple) else (v,)
+
+        for sheet, tbs in w.sheet_toolbars.items():
             w.sheets.setCurrentIndex(sheet)
-            assert tb.isVisible()
-            assert all(not other.isVisible() for s2, other in w.sheet_toolbars.items() if s2 != sheet)
+            assert all(tb.isVisible() for tb in bars(tbs))
+            assert all(not other.isVisible() for s2, o in w.sheet_toolbars.items() if s2 != sheet
+                       for other in bars(o))
             assert w.act_open.isVisible() and w.act_undo.isVisible()  # shared toolbar stays
     finally:
         w.hide()
@@ -606,3 +610,39 @@ def test_axis_title_has_its_own_format_pane(window):
     pane = w.format_pane
     assert pane.current_target() == "axis_title_y"
     assert {"Title Options", "Text"} <= set(pane._sections)
+
+
+def test_font_toolbar_edits_the_selected_text(window):
+    from graphsuite.text_toolbar import step_size
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.spec.style.title = "Growth"
+    w.render()
+    bar = w.text_bar
+    w.selection.set_target("axis_title_y")
+    assert bar.font_box.isEnabled() and bar.act_bold.isEnabled()
+    assert not bar.align_acts["left"].isEnabled()  # axis titles have no alignment
+    bar.act_bold.trigger()
+    assert w.spec.style.ylabel_bold is True
+    size = float(bar.size_box.currentText())
+    bar.act_grow.trigger()
+    assert w.spec.style.ylabel_size == step_size(size, True)
+    bar.color_btn._choose("#c00000")
+    assert w.spec.style.ylabel_color == "#c00000"
+    assert w.spec.style.xlabel_color is None  # only the selected text changes
+    w.selection.set_target("title")
+    bar.align_acts["left"].trigger()
+    bar.act_italic.trigger()
+    assert w.spec.style.title_loc == "left" and w.spec.style.title_italic
+    w.selection.set_target("x_axis")
+    assert not bar.act_bold.isEnabled()
+    bar.size_box.setEditText("13")
+    bar._size_typed()
+    assert w.spec.x_axis.tick_label_size == 13
+    w.selection.clear()  # nothing selected: the whole chart's font
+    bar.font_box.setEditText("serif")
+    bar.font_box.lineEdit().editingFinished.emit()
+    assert w.spec.style.font_family == "serif"
+    w.undo()
+    assert w.spec.style.font_family != "serif"  # undoable like any change
+    assert step_size(10, True) == 10.5 and step_size(10, False) == 9

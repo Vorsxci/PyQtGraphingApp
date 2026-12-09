@@ -287,6 +287,9 @@ class Annotation:
     color: str | None = None  # None -> black (text/pen) or series colour (point)
     size: float | None = None  # font size; None -> chart font size
     bold: bool = False
+    italic: bool = False
+    font: str | None = None  # None -> chart font
+    align: str = "left"  # text boxes and point labels: left | center | right
     box: bool = False  # draw a box behind text
     box_width: float | None = None  # text box width in points (wraps text); None = no wrap
     box_height: float | None = None  # text box height in points; None = fit the text

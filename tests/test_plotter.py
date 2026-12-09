@@ -339,3 +339,18 @@ def test_axis_titles_have_their_own_text_format():
     ax = plotter.render(df, spec).axes[0]
     moved = [t for t in ax.texts if t.get_gid() == "axis_title_y"][0]
     assert to_hex(moved.get_color()) == "#c00000"
+
+
+def test_text_box_font_italic_and_alignment():
+    import pandas as pd
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import Annotation, ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["y"])
+    spec.annotations.append(Annotation(kind="text", x=0.2, y=0.8, coords="figure", text="Note",
+                                       box_width=120, italic=True, font="serif", align="center"))
+    ax = plotter.render(df, spec).axes[0]
+    t = [t for t in ax.texts if t.get_gid() == "annotation:0"][0]
+    assert t.get_fontstyle() == "italic" and "serif" in t.get_fontfamily()
+    assert t.get_horizontalalignment() == "center"
