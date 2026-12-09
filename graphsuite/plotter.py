@@ -28,6 +28,7 @@ from matplotlib.patches import FancyBboxPatch, Patch, Rectangle
 
 from .chart_spec import (
     DASH_STYLES,
+    LEGEND_STYLES,
     MARKER_SHAPES,
     ChartSpec,
     SeriesStyle,
@@ -190,7 +191,10 @@ def export(df: pd.DataFrame, spec: ChartSpec, path, dpi: int | None = None,
             face = "white"
     with publication_style(spec.style):
         # "No fill" backgrounds stay transparent in PNG/SVG/PDF.
-        fig.savefig(path, dpi=dpi, bbox_inches="tight", bbox_extra_artists=label_artists(fig),
+        # The legend, titles etc. (the default) plus point labels and text boxes, which
+        # stay out of the layout: passing only the labels would crop an outside legend.
+        extra = [*fig.get_default_bbox_extra_artists(), *label_artists(fig)]
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", bbox_extra_artists=extra,
                     facecolor=face,
                     edgecolor="none", format=fmt if fmt != "jpg" else "jpeg", **kwargs)
     return fig
@@ -1699,11 +1703,58 @@ def _title_and_legend(ax: Axes, spec: ChartSpec, handles: list) -> None:
                          bbox_transform=ax.figure.transFigure, borderaxespad=0)
             if el.legend in ("top", "bottom"):
                 place["ncol"] = min(len(handles), 6)
-        leg = ax.legend(handles=handles, title=spec.group or None,
-                        fontsize=el.legend_font_size or s.font_size * 0.9, **place)
+        if el.legend_columns > 0:
+            place["ncol"] = min(len(handles), el.legend_columns)
+        if el.legend_reverse:
+            handles = handles[::-1]
+        look = legend_look(spec)
+        leg = ax.legend(handles=handles,
+                        title=spec.group or None if el.legend_title is None else (el.legend_title or None),
+                        **look, **place)
         leg.set_gid("legend")
+        frame = leg.get_frame()
+        if "facecolor" in look:
+            frame.set_alpha(None)  # framealpha would override the fill's own transparency
+            frame.set_facecolor(look["facecolor"])
+            frame.set_edgecolor(look["edgecolor"])
+        width = el.legend_border_width
+        style = LEGEND_STYLES.get(el.legend_style, LEGEND_STYLES["plain"])
+        frame.set_linewidth(style[5] if width is None else width)
         if el.legend_xy:
             leg.set_in_layout(False)
+
+
+def legend_look(spec: ChartSpec) -> dict:
+    """Keyword arguments for ``ax.legend`` from the legend's quick style and the
+    settings made on top of it (Format Legend)."""
+    from matplotlib.colors import to_rgba
+    from matplotlib.font_manager import FontProperties
+
+    s, el = spec.style, spec.elements
+    _label, frame, fill, transp, border, _w, rounded, shadow, text = LEGEND_STYLES.get(
+        el.legend_style, LEGEND_STYLES["plain"])
+    fill = fill if el.legend_fill is None else el.legend_fill
+    border = border if el.legend_border is None else el.legend_border
+    transp = transp if el.legend_fill_transparency is None else el.legend_fill_transparency
+    text = el.legend_text_color or text or "#000000"
+    if not frame and (el.legend_fill not in (None, "none") or el.legend_border not in (None, "none")):
+        frame = True  # a fill or border picked on the plain style brings the frame
+    size = el.legend_font_size or s.font_size * 0.9
+    prop = FontProperties(family=el.legend_font or s.font_family, size=size,
+                          weight="bold" if el.legend_bold else "normal",
+                          style="italic" if el.legend_italic else "normal")
+    kw = dict(prop=prop, frameon=frame, fancybox=rounded, shadow=shadow, labelcolor=text,
+              title_fontproperties=FontProperties(family=el.legend_font or s.font_family,
+                                                  size=size, weight="bold"))
+    if frame:
+        kw["facecolor"] = "none" if fill == "none" else to_rgba(
+            fill, 1 - min(max(transp, 0.0), 100.0) / 100)
+        kw["edgecolor"] = "none" if border == "none" else border
+    if el.legend_marker_length is not None:
+        kw["handlelength"] = el.legend_marker_length
+    if el.legend_spacing is not None:
+        kw["labelspacing"] = el.legend_spacing
+    return kw
 
 
 def _decorate_y2(ax: Axes, ax2: Axes, data: PlotData, spec: ChartSpec, log_y: bool) -> None:
