@@ -94,7 +94,7 @@ from .project import (
 )
 from .chart_canvas import ChartCanvas, ChartFrame
 from .selection import SelectionController, is_ring
-from .text_toolbar import TextToolbar
+from .text_toolbar import TextToolbar, text_props
 from .table_finder import TableRegion
 from .tools import AnnotationController, ToolPalette
 
@@ -243,8 +243,9 @@ class MainWindow(QMainWindow):
         for tb in (self.data_tab.toolbar, self.figure_tab.toolbar):
             tb.setMovable(False)
             self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.figure_tab.text_bar)
         self.sheet_toolbars = {self.DATA_SHEET: self.data_tab.toolbar,
-                               self.GRAPH_SHEET: (self.graph_toolbar, self.text_bar),
+                               self.GRAPH_SHEET: self.graph_toolbar,
                                self.FIGURE_SHEET: self.figure_tab.toolbar}
         self.sheets.setCurrentIndex(self.GRAPH_SHEET)
         self._format_was_visible = True
@@ -402,7 +403,7 @@ class MainWindow(QMainWindow):
         gbar.addSeparator()
         gbar.addAction(self.act_export)
         # Office-style Font toolbar: edits the selected text on the chart
-        self.text_bar = TextToolbar(self)
+        self.text_bar = TextToolbar(self.text_format_changed)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.text_bar)
 
         self.act_undo = QAction("Undo", self)
@@ -993,9 +994,24 @@ class MainWindow(QMainWindow):
         if not self.format_dock.isHidden():
             self.open_format(target)
 
+    def refresh_text_bar(self, target: str | None = None) -> None:
+        """Point the Font toolbar at the selected text (or the text box being typed in)."""
+        ann = getattr(self, "annotator", None)
+        if ann is not None and ann.editor is not None and ann._editing_index is not None:  # noqa: SLF001
+            target = f"annotation:{self.annotator._editing_index}"  # noqa: SLF001
+        auto = None
+        if target in ("x_axis", "y_axis") and self.figure.axes:
+            axis = self.figure.axes[0].xaxis if target == "x_axis" else self.figure.axes[0].yaxis
+            labels = axis.get_ticklabels()
+            auto = float(labels[0].get_fontsize()) if labels else None
+        self.text_bar.show_props(text_props(self.spec, target, auto))
+
     def text_format_changed(self) -> None:
         """The Font toolbar changed the selected text: redraw and update the pane."""
         target = self.selection.target
+        if self.annotator.editor is not None:
+            self.annotator.commit_text()  # keeps the box selected, and redraws
+            target = self.selection.target
         self.render()
         if not self.format_dock.isHidden():
             self.format_pane.select(target or "chart_area", rebuild_always=True)
@@ -1350,6 +1366,9 @@ class MainWindow(QMainWindow):
         for i, bars in self.sheet_toolbars.items():
             for tb in bars if isinstance(bars, tuple) else (bars,):
                 tb.setVisible(i == index)
+        # the Font toolbars show only while text is selected on their sheet
+        self.text_bar.set_sheet_active(index == self.GRAPH_SHEET)
+        self.figure_tab.text_bar.set_sheet_active(index == self.FIGURE_SHEET)
 
     def createPopupMenu(self):  # noqa: N802 - no "hide toolbar" menu on right-click
         return None
@@ -1728,7 +1747,7 @@ class MainWindow(QMainWindow):
             return
         self.last_data = data
         self.selection.redraw()  # the selection box follows the redrawn element
-        self.text_bar.refresh(self.selection.target)
+        self.refresh_text_bar(self.selection.target)
         self._generation += 1
         self.nav_toolbar.update()  # old zoom history belongs to the previous drawing
         self.canvas.draw_idle()

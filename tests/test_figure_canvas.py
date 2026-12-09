@@ -274,3 +274,29 @@ def test_added_graph_looks_like_the_graph_sheet(window):
 def item_roundtrip(item):
     from graphsuite.figure_canvas import item_from_dict
     return abs(item_from_dict(item.to_dict()).scale - item.scale) < 1e-3
+
+
+def test_figure_font_toolbar_follows_text_selection(window):
+    from graphsuite.figure_canvas import TextItem, item_from_dict
+    w, f = window, window.figure_tab
+    w.show()
+    try:
+        bar = f.text_bar
+        assert not bar.isVisible()  # nothing selected
+        f.add_text("Hello")
+        texts = [i for i in f.items() if isinstance(i, TextItem)]
+        f.scene.clearSelection()
+        texts[0].setSelected(True)
+        assert bar.isVisible() and bar.act_italic.isEnabled()
+        bar.act_italic.trigger()
+        bar.align_acts["center"].trigger()
+        bar.act_grow.trigger()
+        t = texts[0]
+        assert t.italic and t.align == "center" and t.font().italic()
+        again = item_from_dict(t.to_dict())
+        assert again.italic and again.align == "center" and again.size == t.size
+        f.scene.clearSelection()
+        assert not bar.isVisible()
+    finally:
+        w._dirty = False
+        w.hide()

@@ -354,3 +354,22 @@ def test_text_box_font_italic_and_alignment():
     t = [t for t in ax.texts if t.get_gid() == "annotation:0"][0]
     assert t.get_fontstyle() == "italic" and "serif" in t.get_fontfamily()
     assert t.get_horizontalalignment() == "center"
+
+
+def test_axis_line_color_and_width():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["y"])
+    spec.style.background = spec.style.plot_background = "#000000"
+    spec.x_axis.line_color = "#ffffff"
+    spec.x_axis.line_width = 2.0
+    ax = plotter.render(df, spec).axes[0]
+    assert to_hex(ax.spines["bottom"].get_edgecolor()) == "#ffffff"
+    assert ax.spines["bottom"].get_linewidth() == 2.0
+    tick = ax.xaxis.get_major_ticks()[0]
+    assert to_hex(tick.tick1line.get_color()) == "#ffffff"
+    assert to_hex(ax.spines["left"].get_edgecolor()) != "#ffffff"  # each axis on its own

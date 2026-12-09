@@ -804,6 +804,15 @@ def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) 
         ax.tick_params(axis=which, labelcolor=opts.tick_label_color)
     if opts.tick_label_font:
         ax.tick_params(axis=which, labelfontfamily=opts.tick_label_font)
+    spines = ("bottom", "top") if which == "x" else ("left", "right")
+    if opts.line_color:  # e.g. white axes on a black chart
+        ax.tick_params(axis=which, which="both", color=opts.line_color)
+        for name in spines:
+            ax.spines[name].set_edgecolor(opts.line_color)
+    if opts.line_width:
+        ax.tick_params(axis=which, which="both", width=opts.line_width)
+        for name in spines:
+            ax.spines[name].set_linewidth(opts.line_width)
     if not numeric:
         return
     if opts.log_scale:

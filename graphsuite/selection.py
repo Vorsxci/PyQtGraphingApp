@@ -162,9 +162,8 @@ class SelectionController:
         self._tell_font_bar()
 
     def _tell_font_bar(self) -> None:
-        bar = getattr(self.w, "text_bar", None)
-        if bar is not None:
-            bar.refresh(self.target)
+        if hasattr(self.w, "text_bar"):
+            self.w.refresh_text_bar(self.target)
 
     def _remove_overlay(self) -> None:
         for a in self._artists:
