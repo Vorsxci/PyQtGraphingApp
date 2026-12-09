@@ -125,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     window.show()
     from PyQt6.QtCore import QTimer
     QTimer.singleShot(300, window.offer_recovery)  # unsaved work from a crash
+    QTimer.singleShot(3000, window.updates.check_on_startup)  # newer release on GitHub?
     return app.exec()
 
 

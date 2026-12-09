@@ -503,6 +503,8 @@ class MainWindow(QMainWindow):
             lambda on: self.act_sort_x.isChecked() != on and self.act_sort_x.setChecked(on))
         chart_menu.addAction(self.act_sort_x)
         from .settings_menu import build_settings_menu
+        from .updater import UpdateManager
+        self.updates = UpdateManager(self)
         self.settings_menu = build_settings_menu(self)
         self.menuBar().addMenu(self.settings_menu)
         self._load_recent_from_settings()

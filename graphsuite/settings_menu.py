@@ -202,6 +202,15 @@ def build_settings_menu(window) -> QMenu:
     menu.addAction(window.act_click_format)
 
     menu.addSeparator()
+    updates = window.updates
+    window.act_check_updates = menu.addAction("Check for Updates…")
+    window.act_check_updates.triggered.connect(lambda: updates.check(manual=True))
+    window.act_auto_updates = QAction("Check for Updates at Startup", menu, checkable=True)
+    window.act_auto_updates.setChecked(updates.startup_enabled())
+    window.act_auto_updates.toggled.connect(updates.set_startup_enabled)
+    menu.addAction(window.act_auto_updates)
+
+    menu.addSeparator()
     folder = menu.addAction("Open Settings Folder")
     folder.triggered.connect(lambda: QDesktopServices.openUrl(
         QUrl.fromLocalFile(str(Path(settings.fileName()).parent))))
