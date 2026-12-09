@@ -47,6 +47,12 @@ CHART_FAMILIES: dict[str, list[str]] = {
         "Stacked Bar",
         "100% Stacked Bar",
     ],
+    # Every selected Y column becomes one row of the map (e.g. the CCD rows of
+    # a Raman camera image, or the frames of a kinetic series).
+    "Heatmap": [
+        "Heatmap",
+        "Contour Map",
+    ],
 }
 
 #: Families the plotter can draw today.
@@ -150,6 +156,8 @@ class StyleOptions:
     marker_size: float = 5.0  # default for series without their own size
     bar_width: float = 0.8  # fraction of the category slot
     palette: str = "okabe-ito"
+    colormap: str = "viridis"  # Heatmap colours (a matplotlib colormap name)
+    color_scale_label: str = ""  # Heatmap colour bar title; empty -> "Counts"/"Value"
     xlabel_size: float | None = None  # axis title font sizes; None -> rc default
     ylabel_size: float | None = None
     # Text of the titles, on its own (None = same as the chart's text)
@@ -203,6 +211,7 @@ class ChartElements:
     legend_font_size: float | None = None
     legend_xy: list[float] | None = None  # dragged legend: its top-left corner (figure fraction)
     trendline: str = "none"  # default for series without their own trendline
+    color_scale: bool = True  # Heatmap colour bar
 
 
 @dataclass

@@ -16,7 +16,10 @@ def test_every_variant_renders(wide_df, family, variant):
     fig = plotter.render(df, spec)
     assert isinstance(fig, Figure)
     ax = fig.axes[0]
-    assert ax.get_legend() is not None  # two series -> legend
+    if family == "Heatmap":
+        assert len(fig.axes) == 2  # a colour scale instead of a legend
+    else:
+        assert ax.get_legend() is not None  # two series -> legend
     fig.canvas.draw()  # full draw catches layout errors
 
 

@@ -683,3 +683,28 @@ def test_invert_colors_toggle_in_chart_menu(window):
     assert w.spec.style.inverted and w.act_invert.isChecked()
     w.undo()
     assert not w.spec.style.inverted and not w.act_invert.isChecked()
+
+
+def test_opens_sif_spectrum_and_ccd_heatmap(window, tmp_path):
+    import numpy as np
+
+    from sif_fixture import write_sif
+
+    w = window
+    data = np.random.default_rng(2).random((1, 5, 40)).astype("f4")
+    w.load_path(write_sif(tmp_path / "raman.sif", data))
+    assert set(w.registry.keys()) == {"raman", "raman CCD"}
+    # the first graph shows the spectrum against Raman shift
+    first = w.graphs[0].spec if w.active_graph else w.current_spec().to_dict()
+    assert first["x"] == "Raman shift (cm⁻¹)" and first["y"] == ["Counts (sum of rows)"]
+    # and a new graph shows the camera image as a heatmap of every CCD row
+    spec = w.current_spec()
+    assert w.graphs[w.active_graph].name == "raman CCD"
+    assert spec.chart_family == "Heatmap" and spec.dataset_key == "raman CCD"
+    assert spec.y == [f"Row {i}" for i in range(1, 6)]
+    assert w.render_label.text().startswith(("Rendered", "Opened"))
+    project = w.to_project()
+    assert [d.part for d in project.datasets] == ["spectra", "image:0"]
+    w._populate_elements_menu()
+    assert "Color Scale" in [a.text() for a in w.elements_menu.actions()]
+    w.open_format("chart_area")

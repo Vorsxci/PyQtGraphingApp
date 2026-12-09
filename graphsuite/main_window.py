@@ -70,9 +70,11 @@ from .chart_spec import (
 from .chart_type_dialog import ChangeChartTypeDialog
 from .data_functions import ColumnFunction
 from .data_loader import (
+    AXIS_COLUMNS,
     DatasetRegistry,
     detect_region,
     guess_error_column,
+    is_sif_path,
     guess_x_column,
     is_error_column,
     numeric_columns,
@@ -142,6 +144,11 @@ def _to_series(values) -> pd.Series:
     if num.notna().sum() == raw.notna().sum():
         return num.astype(float)
     return raw
+
+
+#: File types offered by Open / Import.
+DATA_FILTER = ("Data files (*.csv *.tsv *.txt *.sif);;CSV / text (*.csv *.tsv *.txt);;"
+               "Andor SIF spectra and CCD images (*.sif);;All files (*)")
 
 
 class MainWindow(QMainWindow):
@@ -647,7 +654,7 @@ class MainWindow(QMainWindow):
     def open_files(self) -> None:
         start = self.settings.value("last_dir", str(Path.home()))
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Open CSV", start, "Data files (*.csv *.tsv *.txt);;All files (*)")
+            self, "Open CSV", start, DATA_FILTER)
         for p in paths:
             self.load_path(p)
 
@@ -655,7 +662,7 @@ class MainWindow(QMainWindow):
         """Open a file and choose its table by hand, even if it looks plain."""
         start = self.settings.value("last_dir", str(Path.home()))
         path, _ = QFileDialog.getOpenFileName(
-            self, "Import CSV", start, "Data files (*.csv *.tsv *.txt);;All files (*)")
+            self, "Import CSV", start, DATA_FILTER)
         if path:
             self.load_path(path, ask=True)
 
@@ -664,6 +671,9 @@ class MainWindow(QMainWindow):
         ``ask=True``) first show the import dialog to confirm which lines to read."""
         if str(path).lower().endswith(EXTENSION):
             self.open_project(path)
+            return
+        if is_sif_path(path):
+            self.load_sif(path)
             return
         region = None
         try:
@@ -688,6 +698,58 @@ class MainWindow(QMainWindow):
             self._dataset_changed(ds.key)
         else:
             self.dataset_combo.setCurrentText(ds.key)
+
+    def load_sif(self, path: str | Path) -> None:
+        """Open an Andor .sif file: its spectra become a table (and the current
+        graph), and a camera image (several CCD rows) gets its own table and a
+        new heatmap graph."""
+        try:
+            datasets = self.registry.load_sif(path)
+        except Exception as exc:  # noqa: BLE001 - show any parser error to the user
+            QMessageBox.warning(self, "Could not load file", f"{path}\n\n{exc}")
+            return
+        self.settings.setValue("last_dir", str(Path(path).resolve().parent))
+        self.settings.setValue("recent_files", self.registry.recent_files)
+        self._refresh_recent_menu()
+        self._updating = True
+        for ds in datasets:
+            if self.dataset_combo.findText(ds.key) < 0:
+                self.dataset_combo.addItem(ds.key)
+        self._updating = False
+        for ds in reversed(datasets):
+            self.data_tab.refresh(ds.key)  # leaves the spectra table showing
+        self._set_dirty()
+        spectra, images = datasets[0], datasets[1:]
+        if self.dataset_combo.currentText() == spectra.key:
+            self._dataset_changed(spectra.key)
+        else:
+            self.dataset_combo.setCurrentText(spectra.key)
+        if images and not any(g.spec.get("dataset_key") == images[0].key for g in self.graphs):
+            self.new_heatmap_graph(images[0].key)
+        warning = spectra.df.attrs.get("warning")
+        self.render_label.setText(warning or f"Opened {Path(path).name}")
+
+    def new_heatmap_graph(self, key: str) -> None:
+        """Add a graph that draws dataset ``key`` (e.g. a CCD image) as a heatmap."""
+        spec = ChartSpec(chart_family="Heatmap", variant="Heatmap")
+        spec.elements.gridlines_major_y = False
+        names = {g.name for g in self.graphs}
+        name, n = key, 2
+        while name in names:
+            name, n = f"{key} ({n})", n + 1
+        self._add_graph_doc(GraphDoc(name, spec.to_dict()))
+        self.sheets.setCurrentIndex(self.GRAPH_SHEET)
+        self.active_graph = len(self.graphs) - 1
+        self.spec = spec
+        self._undo, self._redo = self.graphs[-1].undo, self.graphs[-1].redo
+        self._committed = None
+        self._pane_context = None
+        self._update_undo_actions()
+        self._update_chart_label()
+        if self.dataset_combo.currentText() == key:
+            self._dataset_changed(key)
+        else:
+            self.dataset_combo.setCurrentText(key)
 
     def reload_current(self) -> None:
         key = self.dataset_combo.currentText()
@@ -740,7 +802,10 @@ class MainWindow(QMainWindow):
             # (e.g. "S1 stdev"), which are linked to their series for error bars.
             x = guess_x_column(df) or ROW_INDEX
             self.x_combo.setCurrentText(x)
-            wanted = set([c for c in nums if c != x and not is_error_column(cols, c)][:8])
+            series = [c for c in nums if c != x and c not in AXIS_COLUMNS
+                      and not is_error_column(cols, c)]
+            # a heatmap draws every column as one row of the map (e.g. all CCD rows)
+            wanted = set(series if self.spec.chart_family == "Heatmap" else series[:8])
             for c in nums:
                 err = guess_error_column(cols, c)
                 if err:
@@ -874,6 +939,8 @@ class MainWindow(QMainWindow):
         toggle(sub, "Primary Major Vertical", "gridlines_major_x")
         toggle(sub, "Primary Minor Horizontal", "gridlines_minor_y")
         toggle(sub, "Primary Minor Vertical", "gridlines_minor_x")
+        if self.spec.chart_family == "Heatmap":
+            toggle(m.addMenu("Color Scale"), "Show Color Scale", "color_scale")
         sub = m.addMenu("Legend")
         choice(sub, [("None", "none"), ("Right", "right"), ("Top", "top"), ("Left", "left"),
                      ("Bottom", "bottom"), ("Best fit (inside)", "best")], "legend")
@@ -1619,7 +1686,7 @@ class MainWindow(QMainWindow):
     def to_project(self) -> Project:
         self._stash_graph()
         datasets = [DatasetRecord(key, str(ds.path or ""), ds.df, [f.to_dict() for f in ds.functions],
-                                  ds.region.to_dict() if ds.region else None)
+                                  ds.region.to_dict() if ds.region else None, ds.part)
                     for key, ds in self.registry.datasets.items()]
         return Project(datasets, list(self.graphs), self.active_graph, self.figure_tab.to_dict())
 
@@ -1688,7 +1755,7 @@ class MainWindow(QMainWindow):
         for d in project.datasets:
             self.registry.add(d.key, d.df, d.source or None,
                               [ColumnFunction.from_dict(f) for f in d.functions],
-                              TableRegion.from_dict(d.region) if d.region else None)
+                              TableRegion.from_dict(d.region) if d.region else None, d.part)
         self.graphs = project.graphs or [GraphDoc("Graph 1", ChartSpec().to_dict())]
         self._updating = True
         self.dataset_combo.clear()

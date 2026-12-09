@@ -36,6 +36,10 @@ from .chart_spec import (
 from .transforms import PlotData, fit_trendline, percent_of_total, prepare, smooth_curve
 
 #: Colour-blind-safe qualitative palettes (plus Excel's for familiarity).
+#: Heatmap colour scales offered in the Format pane (perceptually even ones first).
+COLORMAPS: tuple[str, ...] = ("viridis", "inferno", "magma", "plasma", "cividis", "gray",
+                              "Greys", "hot", "turbo", "coolwarm", "RdBu_r", "jet")
+
 PALETTES: dict[str, list[str]] = {
     # Okabe & Ito (2008), reordered so the first colours carry most contrast.
     "okabe-ito": ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7",
@@ -209,6 +213,8 @@ def draw(fig: Figure, df: pd.DataFrame, spec: ChartSpec) -> PlotData:
                 handles = _draw_lines(ax, data, spec)
         elif spec.chart_family == "Bar/Column":
             handles = _draw_bar(ax, data, spec)
+        elif spec.chart_family == "Heatmap":
+            handles = _draw_heatmap(ax, data, spec)
         else:  # validate() already rejects this; keep a clear message anyway
             raise ValueError(f"{spec.chart_family} charts are not implemented yet.")
         _decorate(ax, data, spec, handles)
@@ -581,6 +587,65 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
 # ---------------------------------------------------------------------------
 
 
+def _cell_edges(centres: np.ndarray) -> np.ndarray:
+    """Edges of cells centred on ``centres`` (which may be unevenly spaced,
+    like Raman shifts of CCD pixels)."""
+    c = np.asarray(centres, dtype=float)
+    if len(c) == 1:
+        return np.array([c[0] - 0.5, c[0] + 0.5])
+    mid = (c[:-1] + c[1:]) / 2
+    return np.concatenate([[c[0] - (mid[0] - c[0])], mid, [c[-1] + (c[-1] - mid[-1])]])
+
+
+def heatmap_row_label(names: list[str]) -> str:
+    """Default title of a heatmap's vertical axis."""
+    if names and all(str(n).startswith("Row ") for n in names):
+        return "CCD row"
+    if names and all(str(n).startswith("Frame ") for n in names):
+        return "Frame"
+    return ""
+
+
+def _draw_heatmap(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
+    """Each Y column is one row of the map, bottom to top; X runs along it."""
+    values = data.values
+    z = values.to_numpy(dtype=float).T  # rows = series
+    names = [str(c) for c in values.columns]
+    x = values.index.to_numpy()
+    if data.x_is_numeric and len(x) and np.all(np.isfinite(x.astype(float))):
+        xs = x.astype(float)
+        if len(xs) > 1 and xs[0] > xs[-1]:  # keep the mesh increasing; the axis can be reversed
+            xs, z = xs[::-1], z[:, ::-1]
+    else:
+        xs = np.arange(1, len(x) + 1, dtype=float)
+    rows = np.arange(1, len(names) + 1, dtype=float)
+    cmap = spec.style.colormap if spec.style.colormap in COLORMAPS else "viridis"
+    finite = z[np.isfinite(z)]
+    vmin = float(finite.min()) if finite.size else 0.0
+    vmax = float(finite.max()) if finite.size else 1.0
+    if spec.variant == "Contour Map" and z.shape[0] > 1 and z.shape[1] > 1:
+        mappable = ax.contourf(xs, rows, z, levels=12, cmap=cmap, vmin=vmin, vmax=vmax)
+        mappable.set_gid("series:0")
+    else:
+        mappable = ax.pcolormesh(_cell_edges(xs), _cell_edges(rows), z, cmap=cmap, shading="flat",
+                                 vmin=vmin, vmax=vmax, rasterized=True)  # small SVG/PDF files
+        mappable.set_gid("series:0")
+    if not data.x_is_numeric:
+        _category_ticks(ax, data)
+    if len(names) <= 12 and not heatmap_row_label(names):
+        ax.set_yticks(rows)
+        ax.set_yticklabels(names)
+    else:
+        ax.yaxis.set_major_locator(mpl.ticker.MaxNLocator(integer=True))
+    if spec.elements.color_scale:
+        s = spec.style
+        label = s.color_scale_label or ("Counts" if heatmap_row_label(names) else "Value")
+        bar = ax.figure.colorbar(mappable, ax=ax, pad=0.02)
+        bar.set_label(label)
+        bar.ax.set_gid("color_scale")
+    return []
+
+
 def _draw_errors(ax: Axes, data: PlotData, name: str, x: np.ndarray, y: np.ndarray,
                  look: _Look, spec: ChartSpec) -> None:
     if data.errors_plus is None or name not in data.errors_plus:
@@ -758,6 +823,8 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
 
     # Axis titles
     y_default = spec.y[0] if len(spec.y) == 1 else ""
+    if spec.chart_family == "Heatmap":
+        y_default = heatmap_row_label(list(spec.y))
     agg = spec.transforms.get("aggregate", "none")
     if y_default and agg != "none":
         y_default = f"{y_default} ({agg})"
