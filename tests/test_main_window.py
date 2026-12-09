@@ -577,3 +577,32 @@ def test_copy_keeps_no_fill_transparent(window):
     assert md.hasFormat("image/png") and WINDOWS_PNG_MIME in md.formats()
     im = Image.open(io.BytesIO(bytes(md.data("image/png"))))
     assert im.mode == "RGBA" and im.getpixel((1, 1))[3] == 0
+
+
+def test_excel_style_color_picker(window):
+    from graphsuite.widgets import OFFICE_THEME, ColorButton, ColorPalette, _Swatch, theme_shades
+
+    picker = ColorPalette(True, True, "#0072B2")
+    swatches = picker.findChildren(_Swatch)
+    assert len(swatches) >= 10 * 6 + 10 + 10  # theme + 5 shade rows, standard, chart colours
+    assert [c for c, _ in theme_shades("#4472C4")][0] == "#dae3f3"  # Blue, Lighter 80%
+    assert len(theme_shades(OFFICE_THEME[0][0])) == 5
+    got = []
+    button = ColorButton("#000000")
+    button.colorChanged.connect(got.append)
+    button._fill_menu()
+    button._picked("#ff0000")
+    assert got == ["#ff0000"] and button.color() == "#ff0000"
+    button._picked("none")
+    assert got[-1] == "none"
+    from graphsuite import widgets
+    assert widgets._RECENT[0] == "#ff0000"  # Recent Colors remembers it
+
+
+def test_axis_title_has_its_own_format_pane(window):
+    w = window
+    w.load_path(EXAMPLES / "replicate_timecourse.csv")
+    w.open_format("axis_title_y")
+    pane = w.format_pane
+    assert pane.current_target() == "axis_title_y"
+    assert {"Title Options", "Text"} <= set(pane._sections)

@@ -711,17 +711,19 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     val_title = s.ylabel or y_default
     xlabel, ylabel = (val_title, cat_title) if horizontal else (cat_title, val_title)
     fig = ax.figure
-    for on, text, xy, size, gid, rot in (
-            (el.axis_title_x, xlabel, s.xlabel_xy, s.xlabel_size, "axis_title_x", 0),
-            (el.axis_title_y, ylabel, s.ylabel_xy, s.ylabel_size, "axis_title_y", 90)):
+    for on, text, xy, size, gid, rot, p in (
+            (el.axis_title_x, xlabel, s.xlabel_xy, s.xlabel_size, "axis_title_x", 0, "xlabel"),
+            (el.axis_title_y, ylabel, s.ylabel_xy, s.ylabel_size, "axis_title_y", 90, "ylabel")):
         if not on:
             continue
+        look = _text_kw(getattr(s, f"{p}_font"), getattr(s, f"{p}_color"),
+                        getattr(s, f"{p}_bold"), getattr(s, f"{p}_italic"))
         if xy:  # dragged somewhere: free text at that spot
             ax.text(xy[0], xy[1], text, transform=fig.transFigure, ha="center", va="center",
                     rotation=rot, fontsize=size or mpl.rcParams["axes.labelsize"], gid=gid,
-                    in_layout=False, clip_on=False)
+                    in_layout=False, clip_on=False, **look)
         else:
-            label = (ax.set_xlabel if gid == "axis_title_x" else ax.set_ylabel)(text)
+            label = (ax.set_xlabel if gid == "axis_title_x" else ax.set_ylabel)(text, **look)
             if size:
                 label.set_fontsize(size)
             label.set_gid(gid)
@@ -730,8 +732,8 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
     if el.chart_title and s.title:
         loc = s.title_loc if s.title_loc in ("left", "right", "center") else "center"
         pad = 6 + (s.font_size * 2.2 if el.legend == "top" and len(handles) > 1 else 0)
-        kw = dict(fontweight="bold" if s.title_bold else "normal",
-                  fontsize=s.title_size or s.font_size * 1.2)
+        kw = dict(fontsize=s.title_size or s.font_size * 1.2,
+                  **_text_kw(s.title_font, s.title_color, s.title_bold, s.title_italic))
         if s.title_xy:
             ax.text(s.title_xy[0], s.title_xy[1], s.title, transform=ax.figure.transFigure,
                     ha="center", va="center", gid="title", in_layout=False, clip_on=False, **kw)
@@ -781,6 +783,16 @@ def _decorate(ax: Axes, data: PlotData, spec: ChartSpec, handles: list) -> None:
             leg.set_in_layout(False)
 
 
+def _text_kw(font: str | None, color: str | None, bold: bool, italic: bool) -> dict:
+    """Font settings of one piece of text; unset ones follow the chart's text."""
+    kw = {"fontweight": "bold" if bold else "normal", "fontstyle": "italic" if italic else "normal"}
+    if font:
+        kw["fontfamily"] = font
+    if color:
+        kw["color"] = color
+    return kw
+
+
 def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) -> None:
     if not visible:
         axis.set_visible(False)
@@ -788,6 +800,10 @@ def _apply_axis(ax: Axes, axis, opts, visible: bool, which: str, numeric: bool) 
         return
     if opts.tick_label_size:
         ax.tick_params(axis=which, labelsize=opts.tick_label_size)
+    if opts.tick_label_color:
+        ax.tick_params(axis=which, labelcolor=opts.tick_label_color)
+    if opts.tick_label_font:
+        ax.tick_params(axis=which, labelfontfamily=opts.tick_label_font)
     if not numeric:
         return
     if opts.log_scale:

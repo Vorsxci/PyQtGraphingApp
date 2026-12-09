@@ -312,3 +312,30 @@ def test_error_bar_ends_and_transparency():
     st.error_end = "none"
     _, ends = caps()
     assert not ends or all(ln.get_markersize() == 0 for ln in ends)
+
+
+def test_axis_titles_have_their_own_text_format():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+
+    from graphsuite import plotter
+    from graphsuite.chart_spec import ChartSpec
+    df = pd.DataFrame({"t": [1, 2, 3], "y": [5.0, 6, 7]})
+    spec = ChartSpec(chart_family="Line", variant="Line", x="t", y=["y"])
+    s = spec.style
+    s.ylabel_color, s.ylabel_size, s.ylabel_italic, s.ylabel_bold = "#c00000", 14, True, True
+    s.xlabel_font = "serif"
+    spec.y_axis.tick_label_color = "#7f7f7f"
+    ax = plotter.render(df, spec).axes[0]
+    yl = ax.yaxis.label
+    assert to_hex(yl.get_color()) == "#c00000" and yl.get_fontsize() == 14
+    assert yl.get_fontstyle() == "italic" and yl.get_fontweight() == "bold"
+    assert "serif" in ax.xaxis.label.get_fontfamily()
+    assert to_hex(ax.xaxis.label.get_color()) != "#c00000"  # each title on its own
+    tick = ax.yaxis.get_ticklabels()[0]
+    assert to_hex(tick.get_color()) == "#7f7f7f"
+    assert tick.get_fontsize() != 14  # tick labels keep their own size
+    s.ylabel_xy = [0.05, 0.5]  # a dragged title keeps its format
+    ax = plotter.render(df, spec).axes[0]
+    moved = [t for t in ax.texts if t.get_gid() == "axis_title_y"][0]
+    assert to_hex(moved.get_color()) == "#c00000"

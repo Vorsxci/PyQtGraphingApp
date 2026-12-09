@@ -48,12 +48,14 @@ FIXED_TARGETS = [
     ("plot_area", "Plot Area"),
     ("title", "Chart Title"),
     ("x_axis", "Horizontal (X) Axis"),
+    ("axis_title_x", "Horizontal Axis Title"),
     ("y_axis", "Vertical (Y) Axis"),
+    ("axis_title_y", "Vertical Axis Title"),
     ("legend", "Legend"),
 ]
 
 # Click targets that map onto a pane target (+ the section to open).
-_ALIASES = {"axis_title_x": ("x_axis", "Axis Title"), "axis_title_y": ("y_axis", "Axis Title")}
+_ALIASES: dict[str, tuple[str, str]] = {}
 
 
 def _float_or_none(text: str) -> float | None:
@@ -166,6 +168,9 @@ class FormatPane(QWidget):
         elif target in ("x_axis", "y_axis"):
             self.title.setText("Format Axis")
             self._build_axis(target[0])
+        elif target in ("axis_title_x", "axis_title_y"):
+            self.title.setText("Format Axis Title")
+            self._build_axis_title(target[-1])
         elif target == "legend":
             self.title.setText("Format Legend")
             self._build_legend()
@@ -323,14 +328,36 @@ class FormatPane(QWidget):
         self._text(sec, "Text", lambda: s.title, lambda v: setattr(s, "title", v), "Chart Title")
         self._combo(sec, "Alignment", ["center", "left", "right"], lambda: s.title_loc,
                     lambda v: setattr(s, "title_loc", v))
+        self._text_format(s, "title", f"{s.font_size * 1.2:g} pt")
+
+    def _text_format(self, obj, prefix: str, auto_size: str) -> None:
+        """Font, size, colour, bold and italic of one title (``<prefix>_font`` etc.)."""
         sec = self._section("Text")
-        self._spin(sec, "Size", 0, 48, 0.5, lambda: s.title_size or 0,
-                   lambda v: setattr(s, "title_size", v or None), " pt", 1).setSpecialValueText("Auto")
-        self._check(sec, "Bold", lambda: s.title_bold, lambda v: setattr(s, "title_bold", v))
+        fonts = {"": "Same as chart"} | {f: f for f in FONTS}
+        self._combo(sec, "Font", fonts, lambda: getattr(obj, f"{prefix}_font") or "",
+                    lambda v: setattr(obj, f"{prefix}_font", v or None))
+        self._spin(sec, "Size", 0, 72, 0.5, lambda: getattr(obj, f"{prefix}_size") or 0,
+                   lambda v: setattr(obj, f"{prefix}_size", v or None), " pt",
+                   1).setSpecialValueText(f"Auto ({auto_size})")
+        self._color(sec, "Color", lambda: getattr(obj, f"{prefix}_color"),
+                    lambda c: setattr(obj, f"{prefix}_color", c), "#000000")
+        self._check(sec, "Bold", lambda: getattr(obj, f"{prefix}_bold"),
+                    lambda v: setattr(obj, f"{prefix}_bold", v))
+        self._check(sec, "Italic", lambda: getattr(obj, f"{prefix}_italic"),
+                    lambda v: setattr(obj, f"{prefix}_italic", v))
+
+    def _build_axis_title(self, which: str) -> None:
+        el, s = self.spec.elements, self.spec.style
+        attr = "xlabel" if which == "x" else "ylabel"
+        sec = self._section("Title Options")
+        self._check(sec, "Show axis title", lambda: getattr(el, f"axis_title_{which}"),
+                    lambda v: setattr(el, f"axis_title_{which}", v))
+        self._text(sec, "Text", lambda: getattr(s, attr), lambda v: setattr(s, attr, v), "Automatic")
+        self._text_format(s, attr, f"{s.font_size:g} pt")
 
     def _build_axis(self, which: str) -> None:
         opts = self.spec.x_axis if which == "x" else self.spec.y_axis
-        el, s = self.spec.elements, self.spec.style
+        el = self.spec.elements
         sec = self._section("Axis Options")
         self._check(sec, "Show axis", lambda: getattr(el, f"axis_{which}"),
                     lambda v: setattr(el, f"axis_{which}", v))
@@ -342,15 +369,19 @@ class FormatPane(QWidget):
                     lambda v: setattr(opts, "log_scale", v))
         self._check(sec, "Values in reverse order", lambda: opts.reverse,
                     lambda v: setattr(opts, "reverse", v))
-        sec = self._section("Axis Title")
-        self._check(sec, "Show axis title", lambda: getattr(el, f"axis_title_{which}"),
-                    lambda v: setattr(el, f"axis_title_{which}", v))
-        attr = "xlabel" if which == "x" else "ylabel"
-        self._text(sec, "Text", lambda: getattr(s, attr), lambda v: setattr(s, attr, v), "Automatic")
         sec = self._section("Labels")
+        fonts = {"": "Same as chart"} | {f: f for f in FONTS}
+        self._combo(sec, "Tick label font", fonts, lambda: opts.tick_label_font or "",
+                    lambda v: setattr(opts, "tick_label_font", v or None))
         self._spin(sec, "Tick label size", 0, 36, 0.5, lambda: opts.tick_label_size or 0,
                    lambda v: setattr(opts, "tick_label_size", v or None), " pt",
                    1).setSpecialValueText("Auto")
+        self._color(sec, "Tick label color", lambda: opts.tick_label_color,
+                    lambda c: setattr(opts, "tick_label_color", c), "#000000")
+        sec = self._section("Axis Title")
+        sec.add_row("", QLabel("Click the axis title itself for its font, size and colour."))
+        self._check(sec, "Show axis title", lambda: getattr(el, f"axis_title_{which}"),
+                    lambda v: setattr(el, f"axis_title_{which}", v))
 
     def _build_legend(self) -> None:
         el = self.spec.elements
