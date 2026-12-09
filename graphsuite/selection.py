@@ -48,6 +48,7 @@ class SelectionController:
     def __init__(self, window: MainWindow) -> None:
         self.w = window
         self.target: str | None = None
+        self.extras: list[str] = []  # more elements selected with Ctrl+click
         self._artists: list = []
         self._drag: dict | None = None
         canvas = window.canvas
@@ -157,11 +158,31 @@ class SelectionController:
 
     def set_target(self, target: str | None) -> None:
         self.target = target
+        self.extras = []
         self.redraw()
         self._tell_font_bar()
 
+    def toggle_extra(self, target: str) -> None:
+        """Ctrl+click: add ``target`` to the selection, or take it out again."""
+        if target == self.target:
+            if self.extras:
+                self.target, self.extras = self.extras[0], self.extras[1:]
+        elif target in self.extras:
+            self.extras.remove(target)
+        elif self.target is None:
+            self.target = target
+        else:
+            self.extras.append(target)
+        self._drag = None
+        self.redraw()
+        self._tell_font_bar()
+
+    def all_targets(self) -> list[str]:
+        return ([self.target] if self.target else []) + list(self.extras)
+
     def clear(self) -> None:
         self.target = None
+        self.extras = []
         self._drag = None
         self.redraw()
         self._tell_font_bar()
@@ -185,6 +206,16 @@ class SelectionController:
         if not target or self._ax() is None:
             self.w.canvas.draw_idle()
             return
+        if self.extras:  # several elements: an outline (or point marks) on each, no handles
+            for t in self.all_targets():
+                if t.startswith(("series:", "trendline:", "errorbars:")):
+                    self._draw_point_handles(t)
+                    continue
+                box = self.bbox(t)
+                if box is not None and (box.width > 0 or box.height > 0):
+                    self._outline(box, movable=False)
+            self.w.canvas.draw_idle()
+            return
         if target.startswith(("series:", "trendline:", "errorbars:")):
             self._draw_point_handles(target)
             self.w.canvas.draw_idle()
@@ -196,11 +227,7 @@ class SelectionController:
         ident = mtransforms.IdentityTransform()
         dpr = self._dpr()
         pad = 2 * dpr
-        outline = Rectangle((box.x0 - pad, box.y0 - pad), box.width + 2 * pad, box.height + 2 * pad,
-                            transform=ident, fill=False, ec=BLUE, lw=1.0,
-                            ls=(0, (4, 3)) if self.movable(target) else "-", zorder=1000,
-                            gid=OVERLAY_GID, in_layout=False)
-        self._add(outline)
+        self._outline(box, self.movable(target))
         if self.resizable(target) or target in ("chart_area", "x_axis", "y_axis"):
             hs = HANDLE_PX * dpr
             filled = self.resizable(target)
@@ -209,6 +236,13 @@ class SelectionController:
                                     fc="white" if filled else "none", ec=BLUE, lw=1.0, zorder=1001,
                                     gid=OVERLAY_GID, in_layout=False))
         self.w.canvas.draw_idle()
+
+    def _outline(self, box, movable: bool) -> None:
+        pad = 2 * self._dpr()
+        self._add(Rectangle((box.x0 - pad, box.y0 - pad), box.width + 2 * pad, box.height + 2 * pad,
+                            transform=mtransforms.IdentityTransform(), fill=False, ec=BLUE, lw=1.0,
+                            ls=(0, (4, 3)) if movable else "-", zorder=1000,
+                            gid=OVERLAY_GID, in_layout=False))
 
     def _add(self, artist) -> None:
         self.fig.add_artist(artist)
@@ -236,7 +270,7 @@ class SelectionController:
                 "br": (x1, y0), "b": (xm, y0), "bl": (x0, y0), "l": (x0, ym)}
 
     def handle_at(self, x: float, y: float) -> str | None:
-        if not self.resizable(self.target):
+        if self.extras or not self.resizable(self.target):
             return None
         box = self.bbox(self.target)
         if box is None:
@@ -262,7 +296,8 @@ class SelectionController:
 
     def arm_move(self, event) -> None:
         """A press on a movable element: dragging past a few pixels moves it."""
-        if self.movable(self.target) and getattr(event, "button", 1) == 1 and event.x is not None:
+        if (not self.extras and self.movable(self.target) and getattr(event, "button", 1) == 1
+                and event.x is not None):
             box = self.bbox(self.target)
             if box is not None:
                 self._drag = dict(mode="move", x=event.x, y=event.y, box=box, active=False)

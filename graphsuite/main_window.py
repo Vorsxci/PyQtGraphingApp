@@ -1086,9 +1086,15 @@ class MainWindow(QMainWindow):
         return f"{prefix}:{names[0]}" if names else "chart_area"
 
     def open_format(self, target: str) -> None:
-        """Show the Format pane for ``target`` (a chart element gid)."""
+        """Show the Format pane for ``target`` (a chart element gid), or for every
+        selected element when several are selected with Ctrl+click."""
         self.format_dock.show()
-        self.format_pane.select(target)
+        targets = self.selection.all_targets()
+        if len(targets) > 1 and target in targets:
+            self.format_pane.select_many(targets)
+            return
+        self.format_pane.extra_targets, self.format_pane._only_section = [], None  # noqa: SLF001
+        self.format_pane.select(target, rebuild_always=self.format_pane.was_multi)
 
     def _tool_changed(self, tool) -> None:
         # Click-to-format is paused while any tool is in use.
@@ -1123,6 +1129,9 @@ class MainWindow(QMainWindow):
         if not self.act_click_format.isChecked():
             return
         self.canvas.setFocus()  # so Delete reaches the chart
+        if self._ctrl_held(event) and not event.dblclick:
+            self._toggle_in_selection(plotter.hit_test(self.figure, event.x, event.y))
+            return
         if not event.dblclick and self.selection.press_on_handle(event):
             return  # resizing the selected element
         target = plotter.hit_test(self.figure, event.x, event.y)
@@ -1144,6 +1153,32 @@ class MainWindow(QMainWindow):
             self.selection_label.setText("Selected: " + ELEMENT_NAMES.get(target, target))
         if event.dblclick or not self.format_dock.isHidden():
             self.open_format(target)
+
+    @staticmethod
+    def _ctrl_held(event) -> bool:
+        key = getattr(event, "key", None) or ""
+        if "control" in key or "ctrl" in key:
+            return True
+        mods = QApplication.keyboardModifiers()
+        return bool(mods & Qt.KeyboardModifier.ControlModifier)
+
+    def _toggle_in_selection(self, target: str | None) -> None:
+        """Ctrl+click: add the element to the selection (or take it out). The Format
+        pane then shows only the options they all have, and sets them on all."""
+        if not target or target == "chart_area":
+            return
+        self.selection.toggle_extra(target)
+        targets = self.selection.all_targets()
+        self._selected_target = self.selection.target
+        if len(targets) > 1:
+            self.selection_label.setText(f"Selected: {len(targets)} elements (Ctrl+click to add or remove)")
+        elif targets:
+            self.selection_label.setText("Selected: " + self._element_name(targets[0]))
+        else:
+            self.selection_label.setText("")
+        if not self.format_dock.isHidden() and targets:
+            self.format_dock.show()
+            self.format_pane.select_many(targets)
 
     def _select_target(self, target: str) -> None:
         self._selected_target = target
@@ -1229,6 +1264,13 @@ class MainWindow(QMainWindow):
         """Delete the selected chart element, like pressing Delete in Excel: titles,
         axes and the legend are hidden, a series is taken off the graph, and
         point labels, text boxes and drawings are removed."""
+        if target is None and self.selection.extras:  # several selected: delete them all
+            targets = self.selection.all_targets()
+            # point labels and text boxes from the last, so the others keep their numbers
+            targets.sort(key=lambda t: -int(t.split(":")[1]) if t.startswith("annotation:") else 1)
+            done = [self.delete_element(t) for t in targets if self.can_delete(t)]
+            self.selection.clear()
+            return any(done)
         target = target or self._selected_target
         if not self.can_delete(target):
             return False

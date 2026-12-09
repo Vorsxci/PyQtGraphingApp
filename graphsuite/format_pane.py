@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFormLayout,
     QLabel,
     QLineEdit,
     QScrollArea,
@@ -77,6 +78,13 @@ class FormatPane(QWidget):
         self.columns: list[str] = []
         self._building = False
         self._open_section: str | None = None
+        self.extra_targets: list[str] = []  # more elements selected with Ctrl+click
+        self._only_section: str | None = None
+        self._shared = None
+        self._shared_widgets: set[int] = set()
+        self._last_key = None
+        self._selecting = False
+        self.was_multi = False
 
         self.title = QLabel("Format")
         self.title.setStyleSheet("font-size: 15px; font-weight: bold;")
@@ -125,23 +133,43 @@ class FormatPane(QWidget):
     def current_target(self) -> str | None:
         return self.target_combo.currentData()
 
+    @staticmethod
+    def _resolve(target: str) -> tuple[str, str | None]:
+        """Pane target and section to open for a clicked element."""
+        if target in _ALIASES:
+            return _ALIASES[target]
+        if target.startswith("errorbars:"):
+            return "series:" + target.split(":", 1)[1], "Error Bars"
+        if target.startswith("trendline:"):
+            return "series:" + target.split(":", 1)[1], "Trendline"
+        if target.startswith("annotation:") and target.endswith(":ring"):
+            return target.rsplit(":", 1)[0], "Circle"
+        return target, None
+
+    def select_many(self, targets: list[str]) -> None:
+        """Show only the options that all of ``targets`` have (Ctrl+click); a
+        change applies to every one of them."""
+        targets = list(dict.fromkeys(targets))
+        resolved = [self._resolve(t) for t in targets]
+        self.extra_targets = [t for t, _ in resolved[1:]]
+        sections = {sec for _, sec in resolved}
+        # e.g. only circles or only error bars: just that section, like one of them
+        self._only_section = sections.pop() if len(sections) == 1 and None not in sections else None
+        self.select(targets[0], rebuild_always=True)
+
     def select(self, target: str, rebuild_always: bool = False) -> None:
         """Show the options of ``target`` (a gid from :func:`plotter.hit_test`)."""
-        section = None
-        if target in _ALIASES:
-            target, section = _ALIASES[target]
-        elif target.startswith("errorbars:"):
-            target, section = "series:" + target.split(":", 1)[1], "Error Bars"
-        elif target.startswith("trendline:"):
-            target, section = "series:" + target.split(":", 1)[1], "Trendline"
-        elif target.startswith("annotation:") and target.endswith(":ring"):
-            target, section = target.rsplit(":", 1)[0], "Circle"
+        target, section = self._resolve(target)
         idx = self.target_combo.findData(target)
         if idx < 0:
             idx = 0
         self._open_section = section
         if idx != self.target_combo.currentIndex():
-            self.target_combo.setCurrentIndex(idx)  # triggers rebuild
+            self._selecting = True
+            try:
+                self.target_combo.setCurrentIndex(idx)  # triggers rebuild
+            finally:
+                self._selecting = False
         elif rebuild_always or section:
             self._rebuild()
 
@@ -150,6 +178,8 @@ class FormatPane(QWidget):
     # ------------------------------------------------------------------
 
     def _target_changed(self, _index: int) -> None:
+        if not self._selecting and not self._building:  # picked in the drop-down: just that one
+            self.extra_targets, self._only_section = [], None
         if not self._building:
             self._rebuild()
 
@@ -159,8 +189,111 @@ class FormatPane(QWidget):
         self._lay = QVBoxLayout(holder)
         self._lay.setContentsMargins(0, 0, 0, 0)
         self._sections: dict[str, CollapsibleSection] = {}
+        others = [t for t in self.extra_targets if t != target] if target else []
+        self._shared = None
+        self._shared_widgets = set()
+        self.was_multi = bool(others)
+        if others and self.spec is not None:
+            self._shared = self._collect_others(others)
+            self._fan_rows = []
+            self._shared_widgets = set()
         if self.spec is None or target is None:
             self._lay.addWidget(QLabel("Open a CSV file to format its chart."))
+        else:
+            self._build_for(target)
+        if self._shared is not None:
+            self._hide_unshared(len(others) + 1)
+            self._shared = None
+            if self._only_section in self._sections:
+                for name, sec in self._sections.items():
+                    sec.setVisible(name == self._only_section and not sec.isHidden())
+                self._sections[self._only_section].set_expanded(True)
+        self._lay.addStretch(1)
+        if self._open_section and self._open_section in self._sections:
+            for name, sec in self._sections.items():
+                sec.set_expanded(name == self._open_section or name == "Series Options")
+        self._open_section = None
+        old = self.scroll.takeWidget()
+        if old is not None:
+            old.deleteLater()
+        self.scroll.setWidget(holder)
+
+    # -- several elements at once (Ctrl+click) ------------------------------------
+
+    def _collect_others(self, others: list[str]) -> list[dict]:
+        """Build each other selected element's controls off screen, keeping only
+        their setters by (section, label): the rows they share with the first
+        element get those setters, so one change applies to all of them."""
+        title = self.title.text()
+        lay, sections = self._lay, self._sections
+        found = []
+        for t in others:
+            t, _ = self._resolve(t)
+            junk = QWidget()
+            self._lay = QVBoxLayout(junk)
+            self._sections = {}
+            self._shared = {}
+            self._fan_rows = None
+            try:
+                self._build_for(t)
+            finally:
+                found.append(self._shared)
+                junk.deleteLater()
+        self.title.setText(title)
+        self._lay, self._sections = lay, sections
+        return found
+
+    def _fan(self, sec, label: str, set_: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        """Setter of a control; with several elements selected, it sets them all."""
+        shared = getattr(self, "_shared", None)
+        if shared is None:
+            return set_
+        title = sec.toggle.text()
+        if isinstance(shared, dict):  # collecting another element's setters
+            n = sum(1 for k in shared if k[:2] == (title, label))
+            shared[(title, label, n)] = set_
+            return set_
+        n = sum(1 for k, _w in self._fan_rows if k[:2] == (title, label))
+        key = (title, label, n)
+        others = [d[key] for d in shared if key in d]
+        self._fan_rows.append((key, None))
+        self._last_key = key if len(others) == len(shared) else None
+
+        def apply(v):
+            set_(v)
+            for other in others:
+                other(v)
+        return apply
+
+    def _track(self, w: QWidget) -> None:
+        """Remember which control a shared setter belongs to (shown later)."""
+        if getattr(self, "_shared", None) is not None and not isinstance(self._shared, dict):
+            if self._last_key is not None:
+                self._shared_widgets.add(id(w))
+            self._last_key = None
+
+    def _hide_unshared(self, count: int) -> None:
+        """Hide every row the selected elements do not all have."""
+        for title, sec in list(self._sections.items()):
+            form = sec.form
+            visible = 0
+            for row in range(form.rowCount()):
+                item = form.itemAt(row, QFormLayout.ItemRole.FieldRole) or form.itemAt(
+                    row, QFormLayout.ItemRole.SpanningRole)
+                w = item.widget() if item is not None else None
+                keep = w is not None and id(w) in self._shared_widgets
+                form.setRowVisible(row, keep)
+                visible += keep
+            if not visible:
+                sec.hide()
+        if not any(not sec.isHidden() for sec in self._sections.values()):
+            self._lay.addWidget(QLabel("The selected elements have no options in common."))
+        self.title.setText(f"Format {count} Elements")
+
+    def _build_for(self, target: str) -> None:
+        """Build the controls of one target (sets the pane title too)."""
+        if target is None:
+            return
         elif target == "chart_area":
             self.title.setText("Format Chart Area")
             self._build_chart_area()
@@ -185,15 +318,6 @@ class FormatPane(QWidget):
         elif target.startswith("annotation:"):
             self.title.setText("Format Annotation")
             self._build_annotation(int(target.split(":")[1]))
-        self._lay.addStretch(1)
-        if self._open_section and self._open_section in self._sections:
-            for name, sec in self._sections.items():
-                sec.set_expanded(name == self._open_section or name == "Series Options")
-        self._open_section = None
-        old = self.scroll.takeWidget()
-        if old is not None:
-            old.deleteLater()
-        self.scroll.setWidget(holder)
 
     def _section(self, title: str, expanded: bool = True) -> CollapsibleSection:
         sec = CollapsibleSection(title, expanded)
@@ -207,14 +331,17 @@ class FormatPane(QWidget):
         self.changed.emit()
 
     def _check(self, sec, label: str, get: Callable[[], bool], set_: Callable[[bool], Any]) -> QCheckBox:
+        set_ = self._fan(sec, label, set_)
         w = QCheckBox(label)
         w.setChecked(bool(get()))
         w.toggled.connect(lambda v: (set_(v), self._emit()))
+        self._track(w)
         sec.add_row("", w)
         return w
 
     def _combo(self, sec, label: str, options: dict[str, str] | list[str],
                get: Callable[[], Any], set_: Callable[[Any], Any]) -> QComboBox:
+        set_ = self._fan(sec, label, set_)
         w = QComboBox()
         items = options.items() if isinstance(options, dict) else [(o, o.capitalize()) for o in options]
         for key, text in items:
@@ -222,12 +349,14 @@ class FormatPane(QWidget):
         idx = w.findData(get())
         w.setCurrentIndex(max(idx, 0))
         w.currentIndexChanged.connect(lambda _i: (set_(w.currentData()), self._emit()))
+        self._track(w)
         sec.add_row(label, w)
         return w
 
     def _spin(self, sec, label: str, lo: float, hi: float, step: float,
               get: Callable[[], float], set_: Callable[[float], Any], suffix: str = "",
               decimals: int = 2) -> QDoubleSpinBox:
+        set_ = self._fan(sec, label, set_)
         w = QDoubleSpinBox()
         w.setRange(lo, hi)
         w.setSingleStep(step)
@@ -235,19 +364,23 @@ class FormatPane(QWidget):
         w.setSuffix(suffix)
         w.setValue(float(get()))
         w.valueChanged.connect(lambda v: (set_(v), self._emit()))
+        self._track(w)
         sec.add_row(label, w)
         return w
 
     def _int_spin(self, sec, label: str, lo: int, hi: int, get, set_) -> QSpinBox:
+        set_ = self._fan(sec, label, set_)
         w = QSpinBox()
         w.setRange(lo, hi)
         w.setValue(int(get()))
         w.valueChanged.connect(lambda v: (set_(v), self._emit()))
+        self._track(w)
         sec.add_row(label, w)
         return w
 
     def _text(self, sec, label: str, get: Callable[[], str], set_: Callable[[str], Any],
               placeholder: str = "") -> QLineEdit:
+        # Typed text belongs to one element: never shared when several are selected.
         w = QLineEdit(get() or "")
         w.setPlaceholderText(placeholder)
         w.textChanged.connect(lambda v: (set_(v), self._emit()))
@@ -257,18 +390,22 @@ class FormatPane(QWidget):
     def _optional_float(self, sec, label: str, get: Callable[[], float | None],
                         set_: Callable[[float | None], Any]) -> QLineEdit:
         """Number field where empty means 'Auto' (like Excel's axis bounds)."""
+        set_ = self._fan(sec, label, set_)
         v = get()
         w = QLineEdit("" if v is None else f"{v:g}")
         w.setPlaceholderText("Auto")
         w.editingFinished.connect(lambda: (set_(_float_or_none(w.text())), self._emit()))
+        self._track(w)
         sec.add_row(label, w)
         return w
 
     def _color(self, sec, label: str, get: Callable[[], str | None],
                set_: Callable[[str | None], Any], auto_color: str | None = None,
                allow_auto: bool = True, allow_none: bool = False) -> ColorButton:
+        set_ = self._fan(sec, label, set_)
         w = ColorButton(get(), allow_auto=allow_auto, auto_color=auto_color, allow_none=allow_none)
         w.colorChanged.connect(lambda c: (set_(c), self._emit()))
+        self._track(w)
         sec.add_row(label, w)
         return w
 
