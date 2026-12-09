@@ -546,9 +546,10 @@ def _draw_bar(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
             container = bar(pos + offset, v, width, **kw)
             st = spec.series.get(name)
             if data.errors_plus is not None and not percent and name in data.errors_plus \
-                    and (st is None or st.error_bars_visible):
-                err = np.vstack([data.errors_minus[name].to_numpy(dtype=float),
-                                 data.errors_plus[name].to_numpy(dtype=float)])
+                    and (st is None or st.error_bars_visible) \
+                    and np.isfinite(data.errors_plus[name].to_numpy(dtype=float)).any():
+                err = np.nan_to_num(np.vstack([data.errors_minus[name].to_numpy(dtype=float),
+                                               data.errors_plus[name].to_numpy(dtype=float)]))
                 if horizontal:
                     eb = ax.errorbar(v, pos + offset, xerr=err, fmt="none", ecolor="#333333",
                                      elinewidth=0.8, capsize=3 if el.error_cap else 0)

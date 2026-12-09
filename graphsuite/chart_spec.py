@@ -254,7 +254,11 @@ class SeriesStyle:
     # Fill (bars / areas)
     fill: str | None = None  # None -> line colour
     # Per-series extras
-    error_column: str | None = None  # used when error_bars == "custom"
+    error_column: str | None = None  # used when this series' error type is "custom"
+    # This series' own error bars; None = same as the chart (elements.error_*)
+    error_kind: str | None = None  # key of ERROR_BAR_KINDS
+    error_amount: float | None = None
+    error_direction: str | None = None  # one of ERROR_DIRECTIONS
     error_bars_visible: bool = True  # False after deleting this series' error bars
     error_style: str = "bars"  # one of ERROR_STYLES: bars, a shaded band, or both
     error_color: str | None = None  # bars: None -> series colour
@@ -397,6 +401,11 @@ class ChartSpec:
             problems.append(f"Unknown aggregation '{agg}'.")
         if self.elements.error_bars not in ERROR_BAR_KINDS:
             problems.append(f"Unknown error-bar kind '{self.elements.error_bars}'.")
+        for name, st in self.series.items():
+            if st.error_kind is not None and st.error_kind not in ERROR_BAR_KINDS:
+                problems.append(f"Unknown error-bar kind '{st.error_kind}' for '{name}'.")
+            if st.error_direction is not None and st.error_direction not in ERROR_DIRECTIONS:
+                problems.append(f"Unknown error-bar direction '{st.error_direction}' for '{name}'.")
         if self.elements.legend not in LEGEND_POSITIONS:
             problems.append(f"Unknown legend position '{self.elements.legend}'.")
 
@@ -413,8 +422,8 @@ class ChartSpec:
             if (self.chart_family in NUMERIC_X_FAMILIES and self.x and self.x in cols
                     and not pd.api.types.is_numeric_dtype(df[self.x])):
                 problems.append(f"Scatter charts need a numeric X column; '{self.x}' is text.")
-            if self.elements.error_bars == "custom":
-                for name, st in self.series.items():
+            for name, st in self.series.items():
+                if (st.error_kind or self.elements.error_bars) == "custom":
                     if st.error_column and st.error_column not in cols:
                         problems.append(f"Error column '{st.error_column}' is not in the dataset.")
         return problems
