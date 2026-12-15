@@ -55,3 +55,16 @@ def test_annotations_round_trip():
                         Annotation(kind="text", text="hi", coords="figure")]
     again = ChartSpec.from_dict(json.loads(json.dumps(spec.to_dict())))
     assert again.annotations == spec.annotations
+
+
+def test_rename_dataset_in_spec():
+    from graphsuite.chart_spec import ChartSpec, rename_dataset_in_spec
+
+    s = ChartSpec(dataset_key="a", x="t", y=["v", "v (b)"], extra_datasets={"b": "t"})
+    s.series_style("v (b)").error_column = "sd (b)"
+    d = s.to_dict()
+    rename_dataset_in_spec(d, "b", "B2", ["t", "v", "sd"])
+    rename_dataset_in_spec(d, "a", "A", ["t", "v"])
+    s2 = ChartSpec.from_dict(d)
+    assert s2.dataset_key == "A" and s2.extra_datasets == {"B2": "t"}
+    assert s2.y == ["v", "v (B2)"] and s2.series["v (B2)"].error_column == "sd (B2)"

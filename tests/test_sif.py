@@ -116,3 +116,17 @@ def test_inverted_heatmap_keeps_its_colour_scale(image):
     mesh_inv = [c for c in inv.axes[0].collections if c.get_array() is not None][0]
     assert np.allclose(mesh.get_facecolor(), mesh_inv.get_facecolor())
     assert inv.axes[0].xaxis.label.get_color() in ("white", "#ffffff", (1.0, 1.0, 1.0, 1.0))
+
+
+def test_many_columns_stay_fast():
+    import time
+
+    from graphsuite.data_loader import error_columns, guess_error_column, is_error_column
+
+    cols = ["Pixel"] + [f"Frame {i}" for i in range(1, 3001)] + ["Frame 7 sd"]
+    t = time.perf_counter()
+    assert not any(is_error_column(cols, c) for c in cols[:-1])
+    assert is_error_column(cols, "Frame 7 sd")
+    assert guess_error_column(cols, "Frame 7") == "Frame 7 sd"
+    assert error_columns(cols) == {"Frame 7": "Frame 7 sd"}
+    assert time.perf_counter() - t < 2.0  # was minutes (cubic) before

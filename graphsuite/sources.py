@@ -75,6 +75,15 @@ def _with_x(df: pd.DataFrame, x: str | None, x_col: str) -> pd.DataFrame:
     return df
 
 
+def legend_label(spec: ChartSpec, name: str) -> str:
+    """Default legend text of series ``name``: "<column> (<table>)" when the
+    graph mixes tables, or just the column when table names are switched off
+    (Legend > Show Table Names)."""
+    if not spec.elements.legend_sources:
+        return untag(name, spec)[1]
+    return name + legend_suffix(spec, name)
+
+
 def legend_suffix(spec: ChartSpec, name: str) -> str:
     """" (<main file>)" for a main-file series when the graph mixes files, so
     every legend entry says which file it came from; else ""."""

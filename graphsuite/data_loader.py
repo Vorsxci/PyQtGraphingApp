@@ -6,6 +6,7 @@ import csv
 import io
 import json
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -149,19 +150,37 @@ def _norm(name: str) -> str:
 
 def guess_error_column(columns: list[str], y: str) -> str | None:
     """Find an error column for series ``y``, e.g. ``"S1 stdev"`` or ``"S1_sd"``."""
-    base = _norm(y)
-    by_norm = {_norm(c): c for c in columns if c != y}
-    for suffix in _ERROR_SUFFIXES:
-        key = _norm(suffix)
-        for cand in (base + key, key + base):
-            if cand in by_norm:
-                return by_norm[cand]
-    return None
+    return error_columns(columns).get(y)
 
 
 def is_error_column(columns: list[str], col: str) -> bool:
     """True if ``col`` looks like the error column of another column."""
-    return any(guess_error_column(columns, other) == col for other in columns if other != col)
+    return col in error_columns(columns).values()
+
+
+def error_columns(columns: list[str]) -> dict[str, str]:
+    """Every series -> its error column, worked out once for all columns.
+
+    Tables can have hundreds or thousands of columns (a CCD image has one per
+    camera row, a kinetic series one per frame), so this must stay linear:
+    asking column by column used to take minutes and froze the app.
+    """
+    return dict(_error_columns(tuple(str(c) for c in columns)))
+
+
+@lru_cache(maxsize=32)
+def _error_columns(columns: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    by_norm = {_norm(c): c for c in columns}
+    keys = [_norm(s) for s in _ERROR_SUFFIXES]
+    out = []
+    for y in columns:
+        base = _norm(y)
+        for key in keys:
+            hit = by_norm.get(base + key) or by_norm.get(key + base)
+            if hit is not None and hit != y:
+                out.append((y, hit))
+                break
+    return tuple(out)
 
 
 def guess_x_column(df: pd.DataFrame) -> str | None:
@@ -330,6 +349,16 @@ class DatasetRegistry:
 
     def clear(self) -> None:
         self.datasets.clear()
+
+    def rename(self, old: str, new: str) -> Dataset:
+        """Give table ``old`` the name ``new`` (only inside the app: the file
+        it came from keeps its name). Keeps the tables' order."""
+        if new in self.datasets and new != old:
+            raise KeyError(f'There is already a table called "{new}".')
+        ds = self.datasets[old]
+        ds.key = new
+        self.datasets = {(new if k == old else k): d for k, d in self.datasets.items()}
+        return ds
 
     def remove(self, key: str) -> None:
         self.datasets.pop(key, None)

@@ -111,6 +111,10 @@ or `SEM S1` next to `S1` are attached to that series and can be shown with
   changed. *Reload* (`F5`) reads the same sheet again.
 - **Andor `.sif` files** (Raman and other spectrometers) open as a table with
   pixel, wavelength and Raman shift columns. CCD images also open as a heatmap.
+- **Table names**: *Rename Table…* (Data toolbar, or right-click a table in
+  the Series list) sets the name graphs and legends show, so a legend can read
+  "10 µM (Calibration)" instead of a raw file name. The file keeps its name.
+  *Add Chart Element › Legend › Show Table Names* drops the "(table)" part.
 
 ![The Data sheet with function columns](docs/screenshot-data-tab.png)
 

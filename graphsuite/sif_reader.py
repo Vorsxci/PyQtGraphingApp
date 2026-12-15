@@ -134,10 +134,12 @@ def spectra_table(sif: SifFile) -> pd.DataFrame:
     spectra = sif.data.sum(axis=1) if sif.height > 1 else sif.data[:, 0, :]
     suffix = " (sum of rows)" if sif.height > 1 else ""
     if sif.frames == 1:
-        df["Counts" + suffix] = spectra[0].astype(float)
+        names = ["Counts" + suffix]
     else:
-        for i in range(sif.frames):
-            df[f"Frame {i + 1}{suffix}"] = spectra[i].astype(float)
+        names = [f"Frame {i + 1}{suffix}" for i in range(sif.frames)]
+    # all columns at once: adding a thousand frames one by one is slow in pandas
+    counts = pd.DataFrame(spectra.T.astype(float), columns=names)
+    df = pd.concat([df, counts], axis=1)
     if sif.info.get("Warning"):
         df.attrs["warning"] = f"Warning: {sif.info['Warning']}"
     return df

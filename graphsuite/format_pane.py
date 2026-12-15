@@ -599,6 +599,9 @@ class FormatPane(QWidget):
         self._spin(sec, "Font size", 0, 36, 0.5, lambda: el.legend_font_size or 0,
                    lambda v: setattr(el, "legend_font_size", v or None), " pt",
                    1).setSpecialValueText("Auto")
+        if self.spec.extra_datasets:
+            self._check(sec, "Show table names", lambda: el.legend_sources,
+                        lambda v: setattr(el, "legend_sources", v))
         from .chart_spec import LEGEND_STYLES
 
         def style_of():

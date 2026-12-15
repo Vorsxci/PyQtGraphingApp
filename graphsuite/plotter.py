@@ -36,7 +36,7 @@ from .chart_spec import (
 )
 from . import distributions as dist
 from .transforms import PlotData, fit_trendline, percent_of_total, prepare, smooth_curve
-from .sources import legend_suffix
+from .sources import legend_label
 
 #: Colour-blind-safe qualitative palettes (plus Excel's for familiarity).
 #: Heatmap colour scales offered in the Format pane (perceptually even ones first).
@@ -494,7 +494,7 @@ class _Look:
     def __init__(self, spec: ChartSpec, name: str, index: int) -> None:
         st = spec.series.get(name) or SeriesStyle()
         self.style = st
-        self.label = st.display_name or name + legend_suffix(spec, name)
+        self.label = st.display_name or legend_label(spec, name)
         colors = palette_colors(spec.style.palette)
         self.color = st.color or colors[index % len(colors)]
         self.alpha = 1.0 - min(max(st.transparency, 0.0), 1.0)
