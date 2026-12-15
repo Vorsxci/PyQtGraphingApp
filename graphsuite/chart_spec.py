@@ -494,6 +494,10 @@ class ChartSpec:
     group: str | None = None
     z: str | None = None  # Bubble size / 3D Z column (None = the last Y column)
     secondary_y: list[str] = field(default_factory=list)  # series on the right (Y2) axis
+    # Series from other loaded files: dataset key -> its X column (None = row
+    # number). Their columns are named "<column> (<dataset key>)" in y/series;
+    # see graphsuite.sources.
+    extra_datasets: dict[str, str | None] = field(default_factory=dict)
     transforms: dict[str, Any] = field(default_factory=dict)
     overlays: list[dict[str, Any]] = field(default_factory=list)  # reserved
     style: StyleOptions = field(default_factory=StyleOptions)

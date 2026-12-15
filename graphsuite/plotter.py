@@ -36,6 +36,7 @@ from .chart_spec import (
 )
 from . import distributions as dist
 from .transforms import PlotData, fit_trendline, percent_of_total, prepare, smooth_curve
+from .sources import legend_suffix
 
 #: Colour-blind-safe qualitative palettes (plus Excel's for familiarity).
 #: Heatmap colour scales offered in the Format pane (perceptually even ones first).
@@ -493,7 +494,7 @@ class _Look:
     def __init__(self, spec: ChartSpec, name: str, index: int) -> None:
         st = spec.series.get(name) or SeriesStyle()
         self.style = st
-        self.label = st.display_name or name
+        self.label = st.display_name or name + legend_suffix(spec, name)
         colors = palette_colors(spec.style.palette)
         self.color = st.color or colors[index % len(colors)]
         self.alpha = 1.0 - min(max(st.transparency, 0.0), 1.0)
@@ -602,7 +603,10 @@ def _draw_lines(ax: Axes, data: PlotData, spec: ChartSpec) -> list:
         fig._pgs_series_trans[name] = trans
         ok = np.isfinite(y)
         if look.line:
-            if look.smooth:
+            if look.smooth and data.multi_source:  # other files' rows are gaps, not breaks
+                xs, ys = smooth_curve(x[ok], y[ok], method=look.style.smooth_method,
+                                      amount=look.style.smooth_amount)
+            elif look.smooth:
                 xs, ys = smooth_curve(x, y, method=look.style.smooth_method,
                                       amount=look.style.smooth_amount)
             else:
