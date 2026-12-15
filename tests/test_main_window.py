@@ -941,3 +941,45 @@ def test_large_sif_opens_quickly(window, tmp_path):
     w.load_path(write_sif(tmp_path / "big.sif", np.ones((2, 256, 1024), "f4")))  # 2 MB
     assert time.perf_counter() - t < 15
     assert w.current_spec().chart_family == "Heatmap" and len(w.current_spec().y) == 256
+
+
+def test_rename_tables_for_the_legend(window, tmp_path):
+    """Table names are the app's own: renaming one renames it in every graph and
+    legend (the file on disk keeps its name), and the legend can drop them."""
+    from PyQt6.QtCore import Qt
+
+    a = tmp_path / "Exp5_TPPS_raw_export.csv"
+    a.write_text("Wavelength,100x\n400,1\n410,2\n420,3\n")
+    b = tmp_path / "20261119_Calibration.csv"
+    b.write_text("Wavelength,10 uM,50 uM\n405,0.9,1.5\n415,0.8,1.2\n")
+    w = window
+    w.load_path(b)
+    w.load_path(a)
+    rows = [w.y_list.item(i) for i in range(w.y_list.count())]
+    [r for r in rows if r.data(Qt.ItemDataRole.UserRole) == "10 uM (20261119_Calibration)"][0].setSelected(True)
+    w.spec.series_style("10 uM (20261119_Calibration)").color = "#ff0000"
+    w.render()
+
+    def legend():
+        return [t.get_text() for t in w.figure.axes[0].get_legend().get_texts()]
+    assert legend() == ["100x (Exp5_TPPS_raw_export)", "10 uM (20261119_Calibration)"]
+
+    assert w.data_tab.rename_table("20261119_Calibration", "Calibration")
+    assert w.data_tab.rename_table("Exp5_TPPS_raw_export", "TPPS@MOF-808")
+    assert not w.data_tab.rename_table("Calibration", "TPPS@MOF-808")  # names stay unique
+    assert w.registry.keys() == ["Calibration", "TPPS@MOF-808"]
+    assert w.spec.dataset_key == "TPPS@MOF-808"
+    assert w.spec.extra_datasets == {"Calibration": "Wavelength"}
+    assert w.spec.series["10 uM (Calibration)"].color == "#ff0000"  # styles follow
+    w.render()
+    assert legend() == ["100x (TPPS@MOF-808)", "10 uM (Calibration)"]
+    assert b.exists() and a.exists()  # files untouched
+
+    w._set_element("legend_sources", False)
+    w.render()
+    assert legend() == ["100x", "10 uM"]
+    w.undo()  # undo keeps working with the new names
+    w.render()
+    assert legend() == ["100x (TPPS@MOF-808)", "10 uM (Calibration)"]
+    project = w.to_project()
+    assert [d.key for d in project.datasets] == ["Calibration", "TPPS@MOF-808"]

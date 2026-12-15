@@ -350,6 +350,16 @@ class DatasetRegistry:
     def clear(self) -> None:
         self.datasets.clear()
 
+    def rename(self, old: str, new: str) -> Dataset:
+        """Give table ``old`` the name ``new`` (only inside the app: the file
+        it came from keeps its name). Keeps the tables' order."""
+        if new in self.datasets and new != old:
+            raise KeyError(f'There is already a table called "{new}".')
+        ds = self.datasets[old]
+        ds.key = new
+        self.datasets = {(new if k == old else k): d for k, d in self.datasets.items()}
+        return ds
+
     def remove(self, key: str) -> None:
         self.datasets.pop(key, None)
 

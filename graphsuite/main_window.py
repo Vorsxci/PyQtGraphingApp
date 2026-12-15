@@ -68,6 +68,7 @@ from .chart_spec import (
     ERROR_STYLES,
     ChartSpec,
     rename_column_in_spec,
+    rename_dataset_in_spec,
 )
 from .chart_type_dialog import ChangeChartTypeDialog
 from .data_functions import ColumnFunction
@@ -275,6 +276,7 @@ class MainWindow(QMainWindow):
         self.data_tab.datasetAdded.connect(self._dataset_added)
         self.data_tab.datasetRemoved.connect(self._dataset_removed)
         self.data_tab.columnRenamed.connect(self._column_renamed)
+        self.data_tab.tableRenamed.connect(self._table_renamed)
         self.data_tab.undoChanged.connect(self._update_undo_actions)
         self.data_tab.status.connect(self.render_label.setText)
         self.figure_tab = FigureTab(_GraphProvider(self))
@@ -983,11 +985,18 @@ class MainWindow(QMainWindow):
     def _y_list_menu(self, pos) -> None:
         item = self.y_list.itemAt(pos)
         key = item.data(Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        if not key and item is not None and item.text() == self.spec.dataset_key:
+            m = QMenu(self)  # the graph's own table
+            m.addAction("Rename Table…", lambda k=item.text(): self.data_tab.rename_table(k))
+            m.exec(self.y_list.viewport().mapToGlobal(pos))
+            return
         if not key:
             return
         m = QMenu(self)
         m.addAction(f"Select All Series of {key}", lambda: self._select_table(key, True))
         m.addAction(f"Clear Series of {key}", lambda: self._select_table(key, False))
+        m.addSeparator()
+        m.addAction("Rename Table…", lambda: self.data_tab.rename_table(key))
         m.exec(self.y_list.viewport().mapToGlobal(pos))
 
     def _select_table(self, key: str, on: bool) -> None:
@@ -1261,6 +1270,9 @@ class MainWindow(QMainWindow):
         sub = m.addMenu("Legend")
         choice(sub, [("None", "none"), ("Right", "right"), ("Top", "top"), ("Left", "left"),
                      ("Bottom", "bottom"), ("Best fit (inside)", "best")], "legend")
+        if self.spec.extra_datasets:
+            sub.addSeparator()
+            toggle(sub, "Show Table Names", "legend_sources")
         sub = m.addMenu("Trendline")
         group = QActionGroup(sub)
         for key, label in (("none", "None"), ("linear", "Linear"), ("exponential", "Exponential"),
@@ -2071,6 +2083,32 @@ class MainWindow(QMainWindow):
                 self.render()
         elif self.spec.dataset_key in self.registry:
             self._sync_widgets_from_spec()  # the table's heading leaves the Series list
+
+    def _table_renamed(self, old: str, new: str) -> None:
+        """A table got a new name: graphs, their undo history and legends follow it."""
+        cols = [str(c) for c in self.registry.get(new).columns]
+        for d in (self._table_x, self._table_open):
+            if old in d:
+                d[new] = d.pop(old)
+        # Not _stash_graph(): it re-reads the Series list, which still shows the
+        # old name and would drop the renamed table's series.
+        self.annotator.commit_text()
+        doc = self.graphs[self.active_graph]
+        doc.spec = self.spec.to_dict()
+        doc.undo, doc.redo = self._undo, self._redo
+        for doc in self.graphs:
+            rename_dataset_in_spec(doc.spec, old, new, cols)
+            for stack in (doc.undo, doc.redo):
+                for entry in stack:
+                    if entry and entry[0] == "spec" and isinstance(entry[1], dict):
+                        rename_dataset_in_spec(entry[1], old, new, cols)
+        self._updating = True
+        idx = self.dataset_combo.findText(old)
+        if idx >= 0:
+            self.dataset_combo.setItemText(idx, new)
+        self._updating = False
+        self._set_dirty()
+        self._activate_graph(self.active_graph)
 
     def _column_renamed(self, key: str, old: str, new: str) -> None:
         """Keep every graph pointing at a column after it is renamed."""

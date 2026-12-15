@@ -359,6 +359,7 @@ class DataTab(QWidget):
     datasetAdded = pyqtSignal(str)
     datasetRemoved = pyqtSignal(str)
     columnRenamed = pyqtSignal(str, str, str)  # key, old, new
+    tableRenamed = pyqtSignal(str, str)  # old key, new key
     undoChanged = pyqtSignal()
     status = pyqtSignal(str)
 
@@ -380,6 +381,9 @@ class DataTab(QWidget):
         for text, icon_name, tip, slot in (
                 ("New Table", "table_add", "Start an empty table to type or paste data into",
                  lambda: self.new_table()),
+                ("Rename Table…", "pen",
+                 "Name this table as it should appear in graphs and legends (the file keeps its name)",
+                 lambda: self.rename_table()),
                 ("Delete Table", "table_dismiss", "Delete the table shown here from the project",
                  lambda: self.delete_table()),
                 ("Add Function…", "math_formula",
@@ -874,6 +878,32 @@ class DataTab(QWidget):
         self.refresh(key)
         self.datasetAdded.emit(key)
         return key
+
+    def rename_table(self, key: str | None = None, new: str | None = None) -> bool:
+        """Rename a table. The name is the app's own: the file on disk is never
+        renamed, and graphs and legends follow the new name."""
+        key = key or self.combo.currentText()
+        if key not in self.registry:
+            return False
+        if new is None:
+            new, ok = QInputDialog.getText(
+                self, "Rename Table",
+                "Table name (used in graphs and legends; the file keeps its name):", text=key)
+            if not ok:
+                return False
+        new = new.strip()
+        if not new or new == key:
+            return False
+        if new in self.registry:
+            self.status.emit(f'There is already a table called "{new}"')
+            return False
+        self.registry.rename(key, new)
+        self._undo = [((new if u[0] == key else u[0]), *u[1:]) for u in self._undo]
+        self._redo = [((new if u[0] == key else u[0]), *u[1:]) for u in self._redo]
+        self.refresh(new)
+        self.tableRenamed.emit(key, new)
+        self.status.emit(f'Renamed table "{key}" to "{new}"')
+        return True
 
     def delete_table(self, key: str | None = None, confirm: bool = True) -> bool:
         """Remove a table from the project (the CSV file on disk is never touched).

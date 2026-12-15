@@ -295,6 +295,7 @@ class ChartElements:
     gridlines_minor_y: bool = False
     legend: str = "best"  # one of LEGEND_POSITIONS
     legend_font_size: float | None = None
+    legend_sources: bool = True  # name each series' table in the legend when a graph mixes tables
     legend_xy: list[float] | None = None  # dragged legend: its top-left corner (figure fraction)
     # Legend look (Format Legend): a quick style, then anything set here on top of it
     legend_style: str = "plain"  # key of LEGEND_STYLES
@@ -614,6 +615,21 @@ def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:
     assert is_dataclass(cls)
     known = {f.name for f in fields(cls)}
     return {k: v for k, v in data.items() if k in known}
+
+
+def rename_dataset_in_spec(d: dict, old: str, new: str, columns: list[str]) -> None:
+    """Point a spec dict at a renamed table (dataset key ``old`` -> ``new``).
+
+    ``columns`` are the table's columns: a graph that pulls series from it
+    names them ``"<column> (<table>)"``, and those names change too.
+    """
+    if d.get("dataset_key") == old:
+        d["dataset_key"] = new
+    extra = d.get("extra_datasets")
+    if isinstance(extra, dict) and old in extra:
+        d["extra_datasets"] = {(new if k == old else k): v for k, v in extra.items()}
+        for c in columns:
+            rename_column_in_spec(d, f"{c} ({old})", f"{c} ({new})")
 
 
 def rename_column_in_spec(d: dict, old: str, new: str) -> None:
