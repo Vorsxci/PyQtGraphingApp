@@ -36,6 +36,7 @@ class PlotData:
     x_is_numeric: bool
     dropped_rows: int = 0
     x_errors: pd.DataFrame | None = None  # horizontal error lengths per series, or None
+    multi_source: bool = False  # series from several files (NaN where a file has no row)
 
     @property
     def errors(self) -> pd.DataFrame | None:
@@ -57,6 +58,10 @@ def aggregate(df: pd.DataFrame, by: list[str], columns: list[str], how: str) -> 
     return out.reset_index()
 
 
+def keys_for(x_col: str, spec: ChartSpec) -> list[str]:
+    return [x_col] + ([spec.group] if spec.group else [])
+
+
 def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     """Shape ``df`` according to ``spec`` into a :class:`PlotData`."""
     if not spec.y:
@@ -76,9 +81,11 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
 
     work = df.copy()
     x_col = spec.x
+    multi = bool(df.attrs.get("pgs_multi_source"))  # series from several files
     if x_col is None:
         x_col = INDEX_LABEL
-        work[x_col] = np.arange(1, len(work) + 1)
+        if not (df.attrs.get("pgs_row_x") and x_col in work.columns):  # per file already
+            work[x_col] = np.arange(1, len(work) + 1)
 
     # Custom error columns travel with their series through aggregation.
     err_cols: dict[str, str] = {}
@@ -101,9 +108,15 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
     needed = [x_col, *spec.y, *extra] + ([spec.group] if spec.group else [])
     work = work[list(dict.fromkeys(needed))]
     before = len(work)
-    if dropna:
+    if multi:
+        # Each file's rows hold only its own series: keep a row while any series has a value.
+        work = work.dropna(subset=[x_col]).dropna(subset=list(spec.y), how="all")
+    elif dropna:
         work = work.dropna(subset=[x_col, *spec.y])
     dropped = before - len(work)
+    if multi and how == "none" and not pd.api.types.is_numeric_dtype(work[x_col]):
+        # Categories (e.g. sample names) shared by several files share one slot.
+        work = work.groupby(keys_for(x_col, spec), sort=False, dropna=True).first().reset_index()
 
     keys = [x_col] + ([spec.group] if spec.group else [])
     value_cols = list(dict.fromkeys([*spec.y, *extra]))
@@ -181,7 +194,8 @@ def prepare(df: pd.DataFrame, spec: ChartSpec) -> PlotData:
 
     x_is_numeric = pd.api.types.is_numeric_dtype(values.index)
     return PlotData(values=values, errors_plus=plus, errors_minus=minus, x_label=x_col,
-                    x_is_numeric=x_is_numeric, dropped_rows=dropped, x_errors=x_errors)
+                    x_is_numeric=x_is_numeric, dropped_rows=dropped, x_errors=x_errors,
+                    multi_source=multi)
 
 
 def t_quantile(n: float, level: float = 0.95) -> float:
