@@ -52,8 +52,9 @@ python -m graphsuite               # optionally pass a file: python -m graphsuit
 
 ## Getting started
 
-1. **Open data**: *Open CSV…* (`Ctrl+O`), an Andor `.sif` file, or paste cells
-   from Excel into a new table.
+1. **Open data**: *Open Data…* (`Ctrl+O`) opens CSV files, Excel workbooks
+   (`.xlsx`, `.xlsm`, `.xls`) and Andor `.sif` files, or paste cells from Excel
+   into a new table.
 2. **Map columns**: in the left panel choose the X column and one or more series.
    An optional *Group by* column handles long-format data.
 3. **Pick a chart**: *Change Chart Type…* (`Ctrl+T`) previews every variant with your data.
@@ -85,7 +86,7 @@ user names and notes. PubliGraph Studio handles these files automatically:
 - The chosen region is saved with the dataset, so *Reload* (`F5`) reads the same
   table again after the file changes.
 
-*File › Import CSV with Options…* opens the import window for any file.
+*File › Import with Options…* opens the import window for any file.
 
 ![Import an instrument CSV](docs/screenshot-import.png)
 
@@ -103,6 +104,11 @@ or `SEM S1` next to `S1` are attached to that series and can be shown with
   example, the mean of replicates for each time point).
 - **Combine repeated X values** (mean, median, sum, min, max, count, std) and
   **sort by X** from the *Chart* menu.
+- **Excel workbooks** open directly, no CSV export needed. A workbook with
+  several sheets asks which sheet to load (open it again for another sheet);
+  each sheet is then read like a CSV, so notes above the table are skipped the
+  same way. Values are the ones Excel last saved, and the workbook is never
+  changed. *Reload* (`F5`) reads the same sheet again.
 - **Andor `.sif` files** (Raman and other spectrometers) open as a table with
   pixel, wavelength and Raman shift columns. CCD images also open as a heatmap.
 
@@ -213,6 +219,7 @@ Sample data is in `examples/`.
 | `graphsuite/chart_spec.py` | `ChartSpec` and its style, element, axis and per-series options; chart catalogue, validation, JSON round-trip | no |
 | `graphsuite/data_loader.py` | CSV loading, dataset registry, reload, recent files | no |
 | `graphsuite/table_finder.py` | CSV smart-select: finds the data table inside instrument exports | no |
+| `graphsuite/excel_reader.py` | Excel sheets to CSV-style lines (openpyxl, xlrd) | no |
 | `graphsuite/sif_reader.py` | Andor `.sif` spectra and CCD images (adapted from sif_parser, BSD licence) | no |
 | `graphsuite/transforms.py` | Grouping, aggregation, error values, smoothing, trendlines | no |
 | `graphsuite/fitting.py`, `graphsuite/distributions.py` | Curve fitting, peak deconvolution, statistical charts | no |

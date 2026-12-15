@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .data_view import DataFrameModel
+from .excel_reader import data_sheets, is_excel_path, read_workbook
 from .table_finder import (
     TableRegion,
     extend_region,
@@ -56,14 +57,30 @@ def _tint(color: QColor, amount: float) -> QColor:
 
 
 class ImportDialog(QDialog):
-    """Pick the table to load from ``path``. :meth:`region` is the choice."""
+    """Pick the table to load from ``path``. :meth:`region` is the choice.
 
-    def __init__(self, path: str | Path, parent: QWidget | None = None) -> None:
+    For an Excel workbook a Sheet box comes first (:meth:`sheet` is the
+    choice); the sheet is then shown like a CSV file, one row per line.
+    """
+
+    def __init__(self, path: str | Path, parent: QWidget | None = None,
+                 sheet: str | None = None) -> None:
         super().__init__(parent)
         self.path = Path(path)
         self.setWindowTitle(f"Import {self.path.name}")
         self.resize(980, 680)
-        self.lines = read_lines(self.path)
+        self.book: dict[str, list[str]] | None = None
+        self.sheets: list[str] = []
+        if is_excel_path(self.path):
+            self.book = read_workbook(self.path)
+            self.sheets = data_sheets(self.book) or list(self.book)
+            if not self.sheets:
+                raise ValueError(f"{self.path.name} has no sheets.")
+            if sheet not in self.sheets:
+                sheet = self.sheets[0]
+            self.lines = self.book[sheet]
+        else:
+            self.lines = read_lines(self.path)
         self.sep = guess_delimiter(self.lines)
         self.tables = find_tables(self.lines, self.sep)
         self._region: TableRegion | None = None
@@ -71,20 +88,17 @@ class ImportDialog(QDialog):
         self._syncing = False
 
         lay = QVBoxLayout(self)
-        n = len(self.tables)
-        intro = QLabel(
-            "This file has extra information (instrument, date, settings…) around the data. "
-            + (f"PubliGraph found {n} table{'s' if n != 1 else ''} in it; only the "
-               "highlighted lines will be loaded." if n else
-               "No table was found automatically: set the lines below."))
-        intro.setWordWrap(True)
-        lay.addWidget(intro)
+        self.intro = QLabel()
+        self.intro.setWordWrap(True)
+        lay.addWidget(self.intro)
 
         form = QFormLayout()
+        self.sheet_combo = QComboBox()
+        if self.book is not None:
+            self.sheet_combo.addItems(self.sheets)
+            self.sheet_combo.setCurrentText(sheet)
+            form.addRow("Sheet:", self.sheet_combo)
         self.table_combo = QComboBox()
-        for i, t in enumerate(self.tables):
-            self.table_combo.addItem(f"Table {i + 1}: {t.describe()}")
-        self.table_combo.addItem("Custom (set the lines below)")
         form.addRow("Table:", self.table_combo)
 
         lines_row = QHBoxLayout()
@@ -140,16 +154,61 @@ class ImportDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
 
+        self._fill_tables()
         self.table_combo.currentIndexChanged.connect(self._table_picked)
+        self.sheet_combo.currentTextChanged.connect(self._sheet_picked)
         self.header_check.toggled.connect(self._lines_changed)
         self.header_spin.valueChanged.connect(self._header_changed)
         self.first_spin.valueChanged.connect(self._lines_changed)
         self.raw.cellClicked.connect(self._raw_clicked)
         self._table_picked(0)
 
+    # -- sheets and tables -----------------------------------------------------
+
+    def _fill_tables(self) -> None:
+        n = len(self.tables)
+        if self.book is not None:
+            found = (f"PubliGraph found {n} table{'s' if n != 1 else ''} on this sheet; only the "
+                     "highlighted rows will be loaded." if n else
+                     "No table was found automatically: set the rows below.")
+            self.intro.setText("Pick the sheet to load. " + found
+                               + " The workbook itself is never changed.")
+        else:
+            self.intro.setText(
+                "This file has extra information (instrument, date, settings…) around the "
+                "data. " + (f"PubliGraph found {n} table{'s' if n != 1 else ''} in it; only the "
+                            "highlighted lines will be loaded." if n else
+                            "No table was found automatically: set the lines below."))
+        self.table_combo.blockSignals(True)
+        self.table_combo.clear()
+        for i, t in enumerate(self.tables):
+            self.table_combo.addItem(f"Table {i + 1}: {t.describe()}")
+        self.table_combo.addItem("Custom (set the lines below)")
+        self.table_combo.blockSignals(False)
+        self._syncing = True
+        top = max(1, len(self.lines))
+        self.header_spin.setRange(1, top)
+        self.first_spin.setRange(1, top)
+        self._syncing = False
+
+    def _sheet_picked(self, name: str) -> None:
+        if self.book is None or name not in self.book:
+            return
+        self.lines = self.book[name]
+        self.sep = guess_delimiter(self.lines)
+        self.tables = find_tables(self.lines, self.sep)
+        self._fill_tables()
+        self._fill_raw()
+        self._table_picked(0)
+
+    def sheet(self) -> str | None:
+        """The chosen sheet of a workbook (None for a text file)."""
+        return self.sheet_combo.currentText() if self.book is not None else None
+
     # -- raw view -------------------------------------------------------------
 
     def _fill_raw(self) -> None:
+        self.raw.clearContents()
         rows = split_lines(self.lines[:MAX_RAW_LINES], self.sep)
         n_cols = min(MAX_RAW_COLS, max((len(r) for r in rows), default=1))
         self.raw.setRowCount(len(rows))
@@ -285,3 +344,12 @@ def ask_import(path: str | Path, parent: QWidget | None = None) -> TableRegion |
     if dlg.exec() != QDialog.DialogCode.Accepted:
         return None
     return dlg.region()
+
+
+def ask_import_sheet(path: str | Path, parent: QWidget | None = None
+                     ) -> tuple[str, TableRegion | None] | None:
+    """Show the dialog for a workbook: (sheet, region), or None if cancelled."""
+    dlg = ImportDialog(path, parent)
+    if dlg.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return dlg.sheet(), dlg.region()

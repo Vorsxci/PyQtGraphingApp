@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 
+from .excel_reader import is_excel_path, part_for, sheet_lines, sheet_of
 from .table_finder import (
     TableRegion,
     _is_number,
@@ -40,7 +42,7 @@ def load_csv(path: str | Path, region: TableRegion | None = None) -> pd.DataFram
     return load_table(path, region)[0]
 
 
-def load_table(path: str | Path, region: TableRegion | None = None
+def load_table(path: str | Path, region: TableRegion | None = None, sheet: str | None = None
                ) -> tuple[pd.DataFrame, TableRegion | None]:
     """Read a CSV (or TSV / semicolon-separated) file.
 
@@ -49,9 +51,24 @@ def load_table(path: str | Path, region: TableRegion | None = None
     instrument metadata around the table are scanned with
     :mod:`table_finder` and only the table is read; the region used is returned
     (``None`` for a plain file) so a reload can read the same lines.
+
+    Excel workbooks are read the same way, one sheet at a time (``sheet``;
+    the first sheet by default), as if that sheet had been saved as a CSV.
     """
-    path = Path(path)
-    lines = read_lines(path)
+    path, lines = _source_lines(path, sheet)
+    return _load_lines(path, lines, region)
+
+
+def _source_lines(path: str | Path, sheet: str | None = None) -> tuple[Path | None, list[str]]:
+    """The file's text lines; the path comes back as None for a workbook
+    (its lines exist only in memory)."""
+    if is_excel_path(path):
+        return None, sheet_lines(path, sheet)
+    return Path(path), read_lines(path)
+
+
+def _load_lines(path: Path | None, lines: list[str], region: TableRegion | None
+                ) -> tuple[pd.DataFrame, TableRegion | None]:
     if region is not None:
         return _clean(read_region(lines, region)), region
     if _looks_plain(lines):
@@ -64,9 +81,9 @@ def load_table(path: str | Path, region: TableRegion | None = None
     return _clean(read_region(lines, found[0])), found[0]
 
 
-def detect_region(path: str | Path) -> TableRegion | None:
+def detect_region(path: str | Path, sheet: str | None = None) -> TableRegion | None:
     """The table found inside a file with extra info, or None for a plain CSV."""
-    lines = read_lines(path)
+    lines = _source_lines(path, sheet)[1]
     if _looks_plain(lines):
         return None
     found = find_tables(lines)
@@ -80,7 +97,7 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _read_plain(path: Path, lines: list[str]) -> pd.DataFrame:
+def _read_plain(path: Path | None, lines: list[str]) -> pd.DataFrame:
     sample = "\n".join(lines[:200])
     sep = ","
     if sample:
@@ -88,6 +105,8 @@ def _read_plain(path: Path, lines: list[str]) -> pd.DataFrame:
             sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
         except csv.Error:
             sep = guess_delimiter(lines)
+    if path is None:  # a workbook sheet, already text
+        return pd.read_csv(io.StringIO("\n".join(lines)), sep=sep)
     return pd.read_csv(path, sep=sep, encoding="utf-8-sig")
 
 
@@ -177,7 +196,8 @@ class Dataset:
     df: pd.DataFrame
     functions: list = field(default_factory=list)  # data_functions.ColumnFunction recipes
     region: TableRegion | None = None  # where the table sits in a file with extra info
-    part: str | None = None  # which table of a multi-table file (.sif: "spectra", "image:0")
+    part: str | None = None  # which table of a multi-table file (.sif: "spectra", "image:0";
+    #                          workbooks: "sheet:<name>")
 
 
 @dataclass
@@ -197,23 +217,43 @@ class DatasetRegistry:
 
     # -- loading -----------------------------------------------------------
 
-    def load(self, path: str | Path, region: TableRegion | None = None) -> Dataset:
+    def load(self, path: str | Path, region: TableRegion | None = None,
+             sheet: str | None = None) -> Dataset:
         """Load ``path``; reloading a path already open replaces its data.
 
         ``region`` picks the table inside a file with instrument metadata; by
-        default it is found automatically.
+        default it is found automatically. ``sheet`` picks the sheet of an
+        Excel workbook (default: the first sheet with data). The file itself
+        is only ever read.
         """
         path = Path(path).resolve()
         if is_sif_path(path):
             return self.load_sif(path)[0]
-        df, region = load_table(path, region)
+        part = None
+        stem = path.stem
+        if is_excel_path(path):
+            from . import excel_reader
+
+            book = excel_reader.read_workbook(path)
+            if not book:
+                raise ValueError(f"{path.name} has no sheets.")
+            if sheet is None:
+                sheet = (excel_reader.data_sheets(book) or list(book))[0]
+            elif sheet not in book:
+                raise KeyError(f"{path.name} has no sheet named {sheet!r}.")
+            part = part_for(sheet)
+            if len(book) > 1:
+                stem = f"{path.stem} [{sheet}]"
+            df, region = _load_lines(None, book[sheet], region)
+        else:
+            df, region = load_table(path, region)
         for ds in self.datasets.values():
-            if ds.path == path:
+            if ds.path == path and ds.part == part:
                 ds.df, ds.region = df, region
                 self._remember(path)
                 return ds
-        key = self._unique_key(path.stem)
-        ds = Dataset(key=key, path=path, df=df, region=region)
+        key = self._unique_key(stem)
+        ds = Dataset(key=key, path=path, df=df, region=region, part=part)
         self.datasets[key] = ds
         self._remember(path)
         return ds
@@ -249,6 +289,17 @@ class DatasetRegistry:
         ds = self.datasets[key]
         if ds.path is None or not ds.path.exists():
             raise FileNotFoundError(f"The original file for {key!r} is not available.")
+        sheet = sheet_of(ds.part)
+        if sheet is not None or is_excel_path(ds.path):
+            lines = sheet_lines(ds.path, sheet)
+            region = ds.region
+            if region is not None:
+                region = extend_region(lines, region.header_row, region.first_row, region.sep)
+            ds.df, ds.region = _load_lines(None, lines, region)
+            if ds.functions:
+                from .data_functions import apply_functions
+                apply_functions(ds.df, ds.functions)
+            return ds
         if ds.part is not None or is_sif_path(ds.path):
             from . import sif_reader
 

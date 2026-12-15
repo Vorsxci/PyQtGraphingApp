@@ -87,7 +87,8 @@ from .export_dialog import ask_export
 from .figure_canvas import FigureTab
 from .format_pane import FormatPane
 from .icons import set_icon
-from .import_dialog import ask_import
+from .excel_reader import is_excel_path
+from .import_dialog import ask_import, ask_import_sheet
 from .project import (
     EXTENSION,
     DatasetRecord,
@@ -153,7 +154,8 @@ def _to_series(values) -> pd.Series:
 
 
 #: File types offered by Open / Import.
-DATA_FILTER = ("Data files (*.csv *.tsv *.txt *.sif);;CSV / text (*.csv *.tsv *.txt);;"
+DATA_FILTER = ("Data files (*.csv *.tsv *.txt *.xlsx *.xlsm *.xls *.sif);;"
+               "CSV / text (*.csv *.tsv *.txt);;Excel workbooks (*.xlsx *.xlsm *.xltx *.xltm *.xls);;"
                "Andor SIF spectra and CCD images (*.sif);;All files (*)")
 
 
@@ -170,6 +172,8 @@ class MainWindow(QMainWindow):
         self.resize(1440, 860)
         self.registry = registry or DatasetRegistry()
         self.import_chooser = ask_import  # (path, parent) -> TableRegion | None; tests swap it
+        # (path, parent) -> (sheet, TableRegion | None) | None, for Excel workbooks
+        self.sheet_chooser = ask_import_sheet
         self.settings = QSettings("GraphSuite", "GraphSuite")  # old key kept so saved settings survive the rename
         app = QApplication.instance()
         i18n.install(app, str(self.settings.value("language", i18n.DEFAULT)))
@@ -376,10 +380,10 @@ class MainWindow(QMainWindow):
         bar.setIconSize(QSize(20, 20))
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
 
-        self.act_open = QAction("Open CSV…", self, shortcut=QKeySequence.StandardKey.Open)
+        self.act_open = QAction("Open Data…", self, shortcut=QKeySequence.StandardKey.Open)
         self.act_open.triggered.connect(self.open_files)
-        self.act_import = QAction("Import CSV with Options…", self)
-        self.act_import.setToolTip("Pick which lines of the file hold the table "
+        self.act_import = QAction("Import with Options…", self)
+        self.act_import.setToolTip("Pick the sheet and the lines of the file that hold the table "
                                    "(for instrument exports with extra info)")
         self.act_import.triggered.connect(self.open_files_with_options)
         self.act_reload = QAction("Reload", self, shortcut=QKeySequence("F5"))
@@ -688,7 +692,7 @@ class MainWindow(QMainWindow):
     def open_files(self) -> None:
         start = self.settings.value("last_dir", str(Path.home()))
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Open CSV", start, DATA_FILTER)
+            self, "Open Data", start, DATA_FILTER)
         for p in paths:
             self.load_path(p)
 
@@ -696,7 +700,7 @@ class MainWindow(QMainWindow):
         """Open a file and choose its table by hand, even if it looks plain."""
         start = self.settings.value("last_dir", str(Path.home()))
         path, _ = QFileDialog.getOpenFileName(
-            self, "Import CSV", start, DATA_FILTER)
+            self, "Import Data", start, DATA_FILTER)
         if path:
             self.load_path(path, ask=True)
 
@@ -711,11 +715,16 @@ class MainWindow(QMainWindow):
             return
         region = None
         try:
-            if ask or detect_region(path) is not None:
-                region = self.import_chooser(path, self)
-                if region is None:
+            if is_excel_path(path):
+                ds = self._load_workbook(path, ask)
+                if ds is None:
                     return  # cancelled
-            ds = self.registry.load(path, region)
+            else:
+                if ask or detect_region(path) is not None:
+                    region = self.import_chooser(path, self)
+                    if region is None:
+                        return  # cancelled
+                ds = self.registry.load(path, region)
         except Exception as exc:  # noqa: BLE001 - show any parser error to the user
             QMessageBox.warning(self, "Could not load file", f"{path}\n\n{exc}")
             return
@@ -732,6 +741,24 @@ class MainWindow(QMainWindow):
             self._dataset_changed(ds.key)
         else:
             self.dataset_combo.setCurrentText(ds.key)
+
+    def _load_workbook(self, path: str | Path, ask: bool = False):
+        """Load one sheet of an Excel workbook. With several sheets, or a sheet
+        whose table has notes around it, the import dialog asks which sheet
+        and rows to use. Returns the dataset, or None if cancelled."""
+        from . import excel_reader
+
+        book = excel_reader.read_workbook(path)
+        sheets = excel_reader.data_sheets(book) or list(book)
+        if not sheets:
+            raise ValueError("The workbook has no sheets.")
+        sheet, region = sheets[0], None
+        if ask or len(sheets) > 1 or detect_region(path, sheet) is not None:
+            choice = self.sheet_chooser(path, self)
+            if choice is None:
+                return None
+            sheet, region = choice
+        return self.registry.load(path, region, sheet)
 
     def load_sif(self, path: str | Path) -> None:
         """Open an Andor .sif file: its spectra become a table (and the current

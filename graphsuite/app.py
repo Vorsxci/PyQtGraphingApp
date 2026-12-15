@@ -104,6 +104,24 @@ def self_test(csv_path: str, out_dir: str) -> int:
         w.set_language("ja")
         w.set_language("en")
         log.append(f"theme + language ok, version {__version__}")
+        # Excel: write a small workbook (in the output folder) and open it like a user would
+        import openpyxl
+        import pandas as pd
+        import xlrd  # noqa: F401 - bundled for old .xls workbooks
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        ws.append([str(c) for c in df.columns])
+        for row in df.head(20).itertuples(index=False):
+            ws.append([None if pd.isna(v) else (v.item() if hasattr(v, "item") else v) for v in row])
+        wb.save(out / "self-test.xlsx")
+        n = len(w.registry)
+        w.sheet_chooser = lambda path, parent: ("Data", None)  # never block CI on a dialog
+        w.load_path(out / "self-test.xlsx")
+        if len(w.registry) != n + 1:
+            raise RuntimeError("the Excel workbook did not load")
+        log.append("excel workbook ok")
         w.close()
         app.processEvents()
     except Exception:  # noqa: BLE001 - report anything
