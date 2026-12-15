@@ -440,11 +440,11 @@ def test_settings_menu_language_theme_and_about(window):
         titles = [a.text() for a in w.menuBar().actions()]
         assert titles[0] == "ファイル(&F)" and titles[-1] == "設定(&S)"
         assert w.sheets.tabText(0) == "データ"
-        assert w.act_open.text() == "CSV を開く…"
+        assert w.act_open.text() == "データを開く…"
         w.set_language("zh")
-        assert w.act_open.text() == "打开 CSV…"
+        assert w.act_open.text() == "打开数据…"
         w.set_language("en")
-        assert w.act_open.text() == "Open CSV…" and w.sheets.tabText(1) == "Graph"
+        assert w.act_open.text() == "Open Data…" and w.sheets.tabText(1) == "Graph"
         assert w.graph_bar.tabText(0) == "Graph 1"  # graph names are never translated
 
         w.set_theme(theme.DARK)

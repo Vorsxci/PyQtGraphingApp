@@ -28,6 +28,8 @@ a = Analysis(
         "PIL.JpegImagePlugin",
         "PIL.PngImagePlugin",
         "graphsuite.sif_reader",  # imported only when a .sif file is opened
+        # Excel workbooks: pandas imports its readers by name at run time
+        "openpyxl", "openpyxl.cell._writer", "xlrd",
         "mpl_toolkits.mplot3d",  # 3D charts: matplotlib loads it only on demand
         # SciPy fitting, peaks and splines are imported inside functions
         "scipy.optimize", "scipy.signal", "scipy.interpolate", "scipy.stats", "scipy.special",
