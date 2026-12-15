@@ -849,3 +849,62 @@ def test_turning_a_3d_chart_keeps_the_view(window):
     w.undo()
     assert w.spec.style.view_elev == 25.0
     w._dirty = False
+
+
+def test_one_graph_takes_series_from_two_files(window, tmp_path, qapp):
+    from PyQt6.QtCore import Qt
+
+    from graphsuite.main_window import MainWindow
+
+    a = tmp_path / "run_a.csv"
+    a.write_text("Time,S1,S1 stdev\n0,1,0.1\n10,2,0.2\n20,3,0.3\n")
+    b = tmp_path / "run_b.csv"
+    b.write_text("t,S1,S1 stdev\n5,9,0.5\n15,8,0.4\n")
+    w = window
+    w.load_path(b)
+    w.load_path(a)
+    assert w.spec.dataset_key == "run_a"
+    w.ask_extra_x = lambda key, cols, suggested: "cancel"
+    w.add_extra_dataset("run_b")
+    assert w.spec.extra_datasets == {}  # cancelled
+    w.ask_extra_x = lambda key, cols, suggested: suggested
+    w.add_extra_dataset("run_b")  # suggests run_b's own time column
+    assert w.spec.extra_datasets == {"run_b": "t"}
+    assert w.spec.y == ["S1", "S1 (run_b)"]  # its stdev column links as error bars
+    assert w.spec.series["S1 (run_b)"].error_column == "S1 stdev (run_b)"
+    assert w.render_label.text() == "Added 1 series from run_b"
+    assert w.last_data is not None and w.last_data.multi_source
+    rows = [w.y_list.item(i) for i in range(w.y_list.count())]
+    assert [r.isSelected() for r in rows] == [False, True, False, False, True, False]
+    assert rows[3].text().startswith("run_b") and not rows[3].flags() & Qt.ItemFlag.ItemIsSelectable
+    labels = [t.get_text() for t in w.figure.axes[0].get_legend().get_texts()]
+    assert labels == ["S1 (run_a)", "S1 (run_b)"]
+
+    # the Format pane's series list / deselecting work like any series
+    rows[4].setSelected(False)
+    assert w.spec.y == ["S1"] and w.spec.extra_datasets == {"run_b": "t"}
+    rows[4].setSelected(True)
+
+    # renaming a column in the other file follows into the graph
+    w.data_tab.refresh("run_b")
+    w.data_tab.rename_column(1, "Sample 1")
+    assert w.spec.y == ["S1", "Sample 1 (run_b)"]
+    assert w.spec.series["Sample 1 (run_b)"].error_column == "S1 stdev (run_b)"
+    assert w.last_data is not None and "Sample 1 (run_b)" in w.last_data.values
+
+    # saved and reopened as a project
+    assert w._write_project(tmp_path / "two")
+    w2 = MainWindow()
+    try:
+        w2.open_project(tmp_path / "two.pgs")
+        assert w2.spec.extra_datasets == {"run_b": "t"}
+        assert w2.spec.y == ["S1", "Sample 1 (run_b)"]
+        assert w2.render_label.text().startswith("Rendered"), w2.render_label.text()
+    finally:
+        w2.close()
+
+    # removing the other table takes its series out of the graph
+    w.data_tab.delete_table("run_b", confirm=False)
+    assert w.spec.extra_datasets == {} and w.spec.y == ["S1"]
+    assert w.last_data is not None and list(w.last_data.values.columns) == ["S1"]
+    assert w.y_list.count() == 3

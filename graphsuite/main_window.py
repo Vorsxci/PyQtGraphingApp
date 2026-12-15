@@ -19,6 +19,7 @@ as one ``.pgs`` project file.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import time
 from pathlib import Path
 
@@ -69,6 +70,7 @@ from .chart_spec import (
 )
 from .chart_type_dialog import ChangeChartTypeDialog
 from .data_functions import ColumnFunction
+from .sources import drop_dataset, graph_frame, link_error_columns, tagged, untag
 from .data_loader import (
     AXIS_COLUMNS,
     DatasetRegistry,
@@ -155,6 +157,13 @@ def _to_series(values) -> pd.Series:
 DATA_FILTER = ("Data files (*.csv *.tsv *.txt *.xlsx *.xlsm *.xls *.sif);;"
                "CSV / text (*.csv *.tsv *.txt);;Excel workbooks (*.xlsx *.xlsm *.xltx *.xltm *.xls);;"
                "Andor SIF spectra and CCD images (*.sif);;All files (*)")
+
+
+
+def _item_name(item: QListWidgetItem) -> str:
+    """Series name of a Series list row (another file's rows carry "<col> (<file>)")."""
+    name = item.data(Qt.ItemDataRole.UserRole)
+    return name if isinstance(name, str) else item.text()
 
 
 class MainWindow(QMainWindow):
@@ -537,6 +546,16 @@ class MainWindow(QMainWindow):
         form.addRow("Dataset", self.dataset_combo)
         form.addRow("X values", self.x_combo)
         form.addRow("Series (Y)", self.y_list)
+        self.y_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.y_list.customContextMenuRequested.connect(self._y_list_menu)
+        # Series from other loaded files (CSV tables, .sif spectra) in this graph
+        self.add_file_btn = QPushButton("Add Series from Another File")
+        self.add_file_btn.setToolTip("Plot columns of another loaded file in this graph,\n"
+                                     "each against that file's own X values")
+        self.add_file_menu = QMenu(self.add_file_btn)
+        self.add_file_menu.aboutToShow.connect(self._fill_add_file_menu)
+        self.add_file_btn.setMenu(self.add_file_menu)
+        form.addRow(self.add_file_btn)
         form.addRow("Group by", self.group_combo)
         # Bubble charts only: the column that sets bubble size.
         self.z_combo = QComboBox()
@@ -823,7 +842,110 @@ class MainWindow(QMainWindow):
         self.y_list.clear()
         for c in numeric_columns(df):
             self.y_list.addItem(QListWidgetItem(c))
+        self._add_extra_file_items(key)
         self.data_label.setText(f"{key}: {summarize(df)}")
+
+    # -- series from other files ------------------------------------------
+
+    def _add_extra_file_items(self, main_key: str) -> None:
+        """List each other file's columns under a heading in the Series list."""
+        if self.spec.dataset_key != main_key:
+            return
+        for key, x in self.spec.extra_datasets.items():
+            if key == main_key or key not in self.registry:
+                continue
+            head = QListWidgetItem(f"{key}   (X: {x or ROW_INDEX})")
+            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            font = head.font()
+            font.setBold(True)
+            head.setFont(font)
+            head.setData(Qt.ItemDataRole.UserRole + 1, key)
+            head.setToolTip("Right-click to change its X column or remove it from this graph")
+            self.y_list.addItem(head)
+            for c in numeric_columns(self.registry.get(key)):
+                if c == x:
+                    continue
+                item = QListWidgetItem("    " + c)
+                item.setData(Qt.ItemDataRole.UserRole, tagged(c, key))
+                item.setData(Qt.ItemDataRole.UserRole + 1, key)
+                self.y_list.addItem(item)
+
+    def _fill_add_file_menu(self) -> None:
+        m = self.add_file_menu
+        m.clear()
+        main = self.dataset_combo.currentText()
+        others = [k for k in self.registry.keys() if k != main]
+        for key in others:
+            act = m.addAction(key, lambda k=key: self.add_extra_dataset(k))
+            act.setEnabled(key not in self.spec.extra_datasets)
+        if not others:
+            m.addAction("Open another file first (File › Open)").setEnabled(False)
+
+    def add_extra_dataset(self, key: str, x: str | None = "auto") -> None:
+        """Draw series of loaded dataset ``key`` in this graph too, against its
+        column ``x`` (None = row number; "auto" = ask, suggesting a match)."""
+        main = self.spec.dataset_key
+        if key not in self.registry or key == main or main not in self.registry:
+            return
+        df = self.registry.get(key)
+        cols = [str(c) for c in df.columns]
+        if x == "auto":
+            x = self._ask_extra_x(key, cols)
+            if x == "cancel":
+                return
+        self.spec.extra_datasets[key] = x
+        link_error_columns(self.spec, key, df)
+        new = [tagged(c, key) for c in numeric_columns(df)
+               if c != x and c not in AXIS_COLUMNS and not is_error_column(cols, c)][:8]
+        self.spec.y = list(dict.fromkeys([*self.spec.y, *new]))
+        self._sync_widgets_from_spec()
+        self.render()
+        self.render_label.setText(f"Added {len(new)} series from {key}")
+
+    def ask_extra_x(self, key: str, cols: list[str], suggested: str | None) -> str | None:
+        """X column of another file: a column, None (row number) or "cancel"
+        (tests replace this)."""
+        items = [ROW_INDEX, *cols]
+        current = items.index(suggested) if suggested in items else 0
+        choice, ok = QInputDialog.getItem(
+            self, "Add Series from Another File",
+            f"X values of {key}\n(each file keeps its own X values):", items, current, False)
+        if not ok:
+            return "cancel"
+        return None if choice == ROW_INDEX else choice
+
+    def _ask_extra_x(self, key: str, cols: list[str]) -> str | None:
+        df = self.registry.get(key)
+        main_x = self.spec.x
+        suggested = main_x if main_x in cols else guess_x_column(df)
+        return self.ask_extra_x(key, cols, suggested)
+
+    def change_extra_x(self, key: str) -> None:
+        if key not in self.spec.extra_datasets or key not in self.registry:
+            return
+        x = self._ask_extra_x(key, [str(c) for c in self.registry.get(key).columns])
+        if x == "cancel":
+            return
+        self.spec.extra_datasets[key] = x
+        self.spec.y = [c for c in self.spec.y if c != tagged(x, key)] if x else self.spec.y
+        self._sync_widgets_from_spec()
+        self.render()
+
+    def remove_extra_dataset(self, key: str) -> None:
+        drop_dataset(self.spec, key)
+        self._sync_widgets_from_spec()
+        self.render()
+
+    def _y_list_menu(self, pos) -> None:
+        item = self.y_list.itemAt(pos)
+        key = item.data(Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        m = QMenu(self)
+        if key:
+            m.addAction(f"Change X Column of {key}…", lambda: self.change_extra_x(key))
+            m.addAction(f"Remove {key} from This Graph", lambda: self.remove_extra_dataset(key))
+            m.addSeparator()
+        m.addMenu(self.add_file_menu).setText("Add Series from Another File")
+        m.exec(self.y_list.viewport().mapToGlobal(pos))
 
     def _dataset_changed(self, key: str, keep_selection: bool = False) -> None:
         if self._updating or key not in self.registry:
@@ -841,6 +963,10 @@ class MainWindow(QMainWindow):
         cols = [str(c) for c in df.columns]
         nums = numeric_columns(df)
         prev = (self.x_combo.currentText(), self._selected_y(), self.group_combo.currentText())
+        if key in self.spec.extra_datasets:  # it is the main file now
+            drop_dataset(self.spec, key)
+        self.spec.dataset_key = key  # so its list shows the other files' series
+        from_others = {c for c in prev[1] if untag(c, self.spec)[0] is not None}
 
         self._updating = True
         self._populate_columns(key)
@@ -863,9 +989,10 @@ class MainWindow(QMainWindow):
                 err = guess_error_column(cols, c)
                 if err:
                     self.spec.series_style(c).error_column = err
+        wanted |= from_others
         for i in range(self.y_list.count()):
             item = self.y_list.item(i)
-            item.setSelected(item.text() in wanted)
+            item.setSelected(_item_name(item) in wanted)
         self._updating = False
 
         self._mapping_changed()
@@ -892,7 +1019,7 @@ class MainWindow(QMainWindow):
 
     def _selected_y(self) -> list[str]:
         # Keep column order rather than click order.
-        return [self.y_list.item(i).text() for i in range(self.y_list.count())
+        return [_item_name(self.y_list.item(i)) for i in range(self.y_list.count())
                 if self.y_list.item(i).isSelected()]
 
     def _mapping_changed(self, *_args) -> None:
@@ -966,9 +1093,19 @@ class MainWindow(QMainWindow):
         self._mapping_changed()
         return self.spec
 
+    def graph_df(self, key: str, spec: ChartSpec | None = None) -> pd.DataFrame | None:
+        """The table a graph of main dataset ``key`` draws: that dataset plus the
+        rows of any other files the graph takes series from."""
+        if key not in self.registry:
+            return None
+        spec = spec or self.spec
+        if spec.dataset_key != key:
+            spec = dataclasses.replace(spec, dataset_key=key)
+        return graph_frame({k: d.df for k, d in self.registry.datasets.items()}, spec)
+
     def change_chart_type(self) -> None:
         key = self.dataset_combo.currentText()
-        df = self.registry.get(key) if key in self.registry else None
+        df = self.graph_df(key, self.current_spec())
         dlg = ChangeChartTypeDialog(df, self.current_spec(), self)
         if dlg.exec():
             self.set_chart_type(*dlg.selection())
@@ -1324,7 +1461,7 @@ class MainWindow(QMainWindow):
             self.selection.clear()
             for i in range(self.y_list.count()):
                 item = self.y_list.item(i)
-                if item.text() == name:
+                if _item_name(item) == name:
                     item.setSelected(False)  # updates the mapping and redraws
             self.selection_label.setText(f'Deleted series "{name}"')
             return True
@@ -1466,7 +1603,7 @@ class MainWindow(QMainWindow):
         self._data_edited(key)
         for i in range(self.y_list.count()):
             item = self.y_list.item(i)
-            if item.text() in new_names:
+            if _item_name(item) in new_names:
                 item.setSelected(True)
         self.render_label.setText(f"Pasted {len(new_names)} series: {', '.join(new_names)}")
         return True
@@ -1593,7 +1730,7 @@ class MainWindow(QMainWindow):
             self.z_combo.setCurrentText(s.z or LAST_SERIES)
             for i in range(self.y_list.count()):
                 item = self.y_list.item(i)
-                item.setSelected(item.text() in s.y)
+                item.setSelected(_item_name(item) in s.y)
             self.agg_combo.setCurrentText(s.transforms.get("aggregate", "none"))
             self.sort_check.setChecked(bool(s.transforms.get("sort_x", False)))
         finally:
@@ -1803,6 +1940,9 @@ class MainWindow(QMainWindow):
 
     def _data_edited(self, key: str) -> None:
         self._set_dirty()
+        if key in self.spec.extra_datasets and self.spec.dataset_key in self.registry:
+            self._dataset_changed(self.spec.dataset_key, keep_selection=True)
+            return
         if key != self.dataset_combo.currentText():
             return
         df = self.registry.get(key)
@@ -1826,6 +1966,17 @@ class MainWindow(QMainWindow):
 
     def _dataset_removed(self, key: str) -> None:
         self._set_dirty()
+        if any(key in (g.spec.get("extra_datasets") or {}) for g in self.graphs):
+            self._stash_graph()
+            for doc in self.graphs:
+                spec = ChartSpec.from_dict(doc.spec)
+                if key in spec.extra_datasets:
+                    drop_dataset(spec, key)
+                    doc.spec = spec.to_dict()
+            self.spec = ChartSpec.from_dict(self.graphs[self.active_graph].spec)
+            if self.spec.dataset_key in self.registry and self.spec.dataset_key != key:
+                self._sync_widgets_from_spec()
+                self.render()
         was_current = self.dataset_combo.currentText() == key
         self._updating = True
         idx = self.dataset_combo.findText(key)
@@ -1846,6 +1997,11 @@ class MainWindow(QMainWindow):
         for doc in self.graphs:
             if doc.spec.get("dataset_key") == key:
                 rename_column_in_spec(doc.spec, old, new)
+            extra = doc.spec.get("extra_datasets") or {}
+            if key in extra and key != doc.spec.get("dataset_key"):
+                rename_column_in_spec(doc.spec, tagged(old, key), tagged(new, key))
+                if extra[key] == old:
+                    extra[key] = new
         self._activate_graph(self.active_graph)
 
     # ------------------------------------------------------------------
@@ -1988,7 +2144,7 @@ class MainWindow(QMainWindow):
             self._show_placeholder()
             return
         spec = self.spec
-        df = self.registry.get(key)
+        df = self.graph_df(key, spec)
         self.spec_label.setText(spec.summary())
         self._update_chart_label()
         self.annotator.reset_overlays()
@@ -2051,7 +2207,7 @@ class MainWindow(QMainWindow):
             return
         path, opts = got
         try:
-            plotter.export(self.registry.get(key), spec, str(path), dpi=opts.dpi, quality=opts.quality)
+            plotter.export(self.graph_df(key, spec), spec, str(path), dpi=opts.dpi, quality=opts.quality)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Export failed", str(exc))
             return
@@ -2072,7 +2228,8 @@ class MainWindow(QMainWindow):
         self.annotator.commit_text()
         buf = io.BytesIO()
         dpi = int(self.settings.value("export_dpi", 300))
-        plotter.export(self.registry.get(key), self.current_spec(), buf, dpi=dpi, fmt="png")
+        spec = self.current_spec()
+        plotter.export(self.graph_df(key, spec), spec, buf, dpi=dpi, fmt="png")
         png = buf.getvalue()
         mime = QMimeData()
         put_picture_on_mime(mime, png)  # PNG formats keep a "No Fill" background transparent
@@ -2095,7 +2252,7 @@ class _GraphProvider:
         if d is None:
             return None, None
         key = d.get("dataset_key")
-        df = self.w.registry.get(key) if key in self.w.registry else None
+        df = self.w.graph_df(key, ChartSpec.from_dict(d)) if key in self.w.registry else None
         return d, df
 
     def graph_size(self, uid: str) -> tuple[float, float]:

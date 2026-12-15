@@ -60,7 +60,8 @@ def self_test(csv_path: str, out_dir: str) -> int:
         app = QApplication.instance() or QApplication([sys.argv[0]])
         w = MainWindow()
         w.load_path(csv_path)
-        spec, df = w.current_spec(), w.registry.get(w.dataset_combo.currentText())
+        spec = w.current_spec()
+        df = w.graph_df(w.dataset_combo.currentText(), spec)
         for ext in ("png", "jpg", "svg", "pdf"):
             plotter.export(df, spec, str(out / f"graph.{ext}"), dpi=100)
             log.append(f"graph.{ext} ok")
