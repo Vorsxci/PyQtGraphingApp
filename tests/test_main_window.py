@@ -95,10 +95,41 @@ def test_change_chart_type_dialog_previews(window, qapp):
     d = ChangeChartTypeDialog(w.registry.get("replicate_timecourse"), w.spec, w)
     d.family_list.setCurrentRow(1)  # X Y (Scatter)
     assert d.selection()[0] == "X Y (Scatter)"
+    d.finish_drawing()
     assert all(not b.icon().isNull() for b in d.variant_group.buttons())
     d.variant_group.buttons()[2].click()
     assert d.selection() == ("X Y (Scatter)", "Scatter with Smooth Lines")
+    d.finish_drawing()
     assert d.preview.pixmap() is not None and not d.preview.pixmap().isNull()
+
+
+def test_change_chart_type_dialog_large_data_is_quick(window, qapp):
+    """A .sif-sized table (1024 pixels x 300 frames) opens without drawing
+    everything up front, and previews are drawn from a reduced copy."""
+    import time
+
+    import numpy as np
+    import pandas as pd
+
+    from graphsuite.chart_spec import ChartSpec
+    from graphsuite.chart_type_dialog import ChangeChartTypeDialog
+
+    x = np.linspace(500, 700, 1024)
+    df = pd.DataFrame({"Wavelength": x, **{f"Frame {i}": np.sin(x / 7 + i) for i in range(300)}})
+    spec = ChartSpec(chart_family="X Y (Scatter)", variant="Scatter with Straight Lines",
+                     x="Wavelength", y=[f"Frame {i}" for i in range(300)])
+    t = time.perf_counter()
+    d = ChangeChartTypeDialog(df, spec, window)
+    assert time.perf_counter() - t < 2.0  # nothing heavy happens before it shows
+    assert d.preview.text() == "Drawing preview…"
+    d.finish_drawing()
+    assert not d.preview.pixmap().isNull()
+    assert "8 of 300 series" in d.note.text()
+    assert all(not b.icon().isNull() for b in d.variant_group.buttons()
+               if b.text() != "n/a")
+    # a second dialog on the same data and settings reuses the drawn previews
+    d2 = ChangeChartTypeDialog(df, spec, window)
+    assert not d2.preview.pixmap().isNull() and not d2._pending
 
 
 def test_grouped_long_format(window):

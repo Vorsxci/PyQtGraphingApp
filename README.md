@@ -57,7 +57,7 @@ python -m graphsuite               # optionally pass a file: python -m graphsuit
    into a new table.
 2. **Map columns**: in the left panel choose the X column and one or more series.
    An optional *Group by* column handles long-format data.
-3. **Pick a chart**: *Change Chart Type…* (`Ctrl+T`) previews every variant with your data.
+3. **Pick a chart**: *Change Chart Type…* (`Ctrl+T`) previews every variant with your data. With large data the previews are quick sketches (the first 8 series, a few hundred points that keep every peak); the chart itself always draws everything.
 4. **Style it**: click any part of the chart to open its options in the Format
    pane (`Ctrl+1`), or use *Add Chart Element* for titles, legends, error bars,
    gridlines and trendlines.
