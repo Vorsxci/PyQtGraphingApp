@@ -889,8 +889,7 @@ class MainWindow(QMainWindow):
         self.z_combo.clear()
         self.z_combo.addItems([LAST_SERIES, *numeric_columns(df)])
         self.y_list.clear()
-        for c in numeric_columns(df):
-            self.y_list.addItem(QListWidgetItem(c))
+        self.y_list.addItems(numeric_columns(df))
         self._add_extra_file_items(key)
         self.data_label.setText(f"{key}: {summarize(df)}")
 
@@ -929,6 +928,10 @@ class MainWindow(QMainWindow):
         home.setFont(font)
         home.setToolTip("This graph's own table (its X column is set under X values)")
         self.y_list.insertItem(0, home)
+        # Headings are widgets: set them after every row is in, because each
+        # row added while item widgets exist re-lays out the whole list, which
+        # froze the app on tables with hundreds of columns (CCD rows, frames).
+        headings = []
         for key in others:
             df = self.registry.get(key)
             x = self.table_x(key)
@@ -943,7 +946,7 @@ class MainWindow(QMainWindow):
             row.x_changed.connect(lambda col, k=key: QTimer.singleShot(
                 0, lambda: self.set_table_x(k, col)))
             head.setSizeHint(row.sizeHint())
-            self.y_list.setItemWidget(head, row)
+            headings.append((head, row))
             for c in numeric_columns(df):
                 if c == x:
                     continue
@@ -953,6 +956,8 @@ class MainWindow(QMainWindow):
                 item.setToolTip(f"{c} from {key}, against its X column {x or ROW_INDEX}")
                 self.y_list.addItem(item)
                 item.setHidden(not is_open)
+        for head, row in headings:
+            self.y_list.setItemWidget(head, row)
 
     def set_table_open(self, key: str, on: bool) -> None:
         """Show or hide the columns of other table ``key`` in the Series list."""

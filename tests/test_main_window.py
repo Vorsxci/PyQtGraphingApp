@@ -925,3 +925,19 @@ def test_one_graph_takes_series_from_two_files(window, tmp_path, qapp):
     assert w.last_data is not None and list(w.last_data.values.columns) == ["S1"]
     assert w.y_list.count() == 3
 
+
+
+def test_large_sif_opens_quickly(window, tmp_path):
+    """Lab .sif files of 1-5 MB froze the app (hundreds of CCD-row columns)."""
+    import time
+
+    import numpy as np
+
+    from sif_fixture import write_sif
+
+    w = window
+    w.load_path(EXAMPLES / "monthly_sales.csv")  # another open table adds its columns to the list
+    t = time.perf_counter()
+    w.load_path(write_sif(tmp_path / "big.sif", np.ones((2, 256, 1024), "f4")))  # 2 MB
+    assert time.perf_counter() - t < 15
+    assert w.current_spec().chart_family == "Heatmap" and len(w.current_spec().y) == 256
