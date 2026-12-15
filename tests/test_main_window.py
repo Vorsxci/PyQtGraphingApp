@@ -857,54 +857,71 @@ def test_one_graph_takes_series_from_two_files(window, tmp_path, qapp):
     from graphsuite.main_window import MainWindow
 
     a = tmp_path / "run_a.csv"
-    a.write_text("Time,S1,S1 stdev\n0,1,0.1\n10,2,0.2\n20,3,0.3\n")
+    a.write_text("Wavelength,S1,S1 stdev\n400,1,0.1\n410,2,0.2\n420,3,0.3\n")
     b = tmp_path / "run_b.csv"
-    b.write_text("t,S1,S1 stdev\n5,9,0.5\n15,8,0.4\n")
+    b.write_text("Wavelength,S1,S1 stdev\n405,0.9,0.5\n415,0.8,0.4\n")
     w = window
     w.load_path(b)
     w.load_path(a)
-    assert w.spec.dataset_key == "run_a"
-    w.ask_extra_x = lambda key, cols, suggested: "cancel"
-    w.add_extra_dataset("run_b")
-    assert w.spec.extra_datasets == {}  # cancelled
-    w.ask_extra_x = lambda key, cols, suggested: suggested
-    w.add_extra_dataset("run_b")  # suggests run_b's own time column
-    assert w.spec.extra_datasets == {"run_b": "t"}
-    assert w.spec.y == ["S1", "S1 (run_b)"]  # its stdev column links as error bars
+    assert w.spec.dataset_key == "run_a" and w.spec.x == "Wavelength"
+
+    def rows():
+        return [w.y_list.item(i) for i in range(w.y_list.count())]
+    # every open table is listed: its own first, then run_b under a heading with an X picker
+    names = [r.data(Qt.ItemDataRole.UserRole) or r.text() for r in rows()]
+    assert names[:5] == ["run_a", "Wavelength", "S1", "S1 stdev", ""]
+    heading = w.y_list.itemWidget(rows()[4])
+    assert heading.name.text() == "run_b" and heading.x_combo.currentText() == "Wavelength"
+    assert names[5:] == ["S1 (run_b)", "S1 stdev (run_b)"]  # its X column is not a series
+    assert rows()[5].isHidden()  # closed until opened or used
+    heading.arrow.setChecked(True)
+    assert not rows()[5].isHidden()
+
+    # Ctrl-click a series of the other table: no extra step
+    rows()[5].setSelected(True)
+    assert w.spec.y == ["S1", "S1 (run_b)"]
+    assert w.spec.extra_datasets == {"run_b": "Wavelength"}
     assert w.spec.series["S1 (run_b)"].error_column == "S1 stdev (run_b)"
-    assert w.render_label.text() == "Added 1 series from run_b"
-    assert w.last_data is not None and w.last_data.multi_source
-    rows = [w.y_list.item(i) for i in range(w.y_list.count())]
-    assert [r.isSelected() for r in rows] == [False, True, False, False, True, False]
-    assert rows[3].text().startswith("run_b") and not rows[3].flags() & Qt.ItemFlag.ItemIsSelectable
+    w.render()
+    assert w.render_label.text().startswith("Rendered"), w.render_label.text()
+    xs = {ln.get_gid(): list(ln.get_xdata()) for ln in w.figure.axes[0].lines if ln.get_gid()}
+    assert xs["series:S1 (run_b)"] == [405, 415]  # its own wavelengths, not another column
     labels = [t.get_text() for t in w.figure.axes[0].get_legend().get_texts()]
     assert labels == ["S1 (run_a)", "S1 (run_b)"]
 
-    # the Format pane's series list / deselecting work like any series
-    rows[4].setSelected(False)
-    assert w.spec.y == ["S1"] and w.spec.extra_datasets == {"run_b": "t"}
-    rows[4].setSelected(True)
+    # change that table's X right on its heading
+    w.y_list.itemWidget(rows()[4]).x_combo.setCurrentText("S1 stdev")
+    qapp.processEvents()
+    assert w.spec.extra_datasets == {"run_b": "S1 stdev"}
+    w.set_table_x("run_b", "Wavelength")
+    assert w.spec.extra_datasets == {"run_b": "Wavelength"} and w.spec.y == ["S1", "S1 (run_b)"]
+
+    # deselecting its last series takes the table out of the graph
+    [r for r in rows() if r.data(Qt.ItemDataRole.UserRole) == "S1 (run_b)"][0].setSelected(False)
+    assert w.spec.y == ["S1"] and w.spec.extra_datasets == {}
+    w._select_table("run_b", True)  # right-click › Select All Series
+    assert w.spec.y == ["S1", "S1 (run_b)"]
 
     # renaming a column in the other file follows into the graph
     w.data_tab.refresh("run_b")
     w.data_tab.rename_column(1, "Sample 1")
     assert w.spec.y == ["S1", "Sample 1 (run_b)"]
     assert w.spec.series["Sample 1 (run_b)"].error_column == "S1 stdev (run_b)"
-    assert w.last_data is not None and "Sample 1 (run_b)" in w.last_data.values
 
     # saved and reopened as a project
     assert w._write_project(tmp_path / "two")
     w2 = MainWindow()
     try:
         w2.open_project(tmp_path / "two.pgs")
-        assert w2.spec.extra_datasets == {"run_b": "t"}
+        assert w2.spec.extra_datasets == {"run_b": "Wavelength"}
         assert w2.spec.y == ["S1", "Sample 1 (run_b)"]
         assert w2.render_label.text().startswith("Rendered"), w2.render_label.text()
     finally:
         w2.close()
 
-    # removing the other table takes its series out of the graph
+    # removing the other table takes its series and heading out
     w.data_tab.delete_table("run_b", confirm=False)
     assert w.spec.extra_datasets == {} and w.spec.y == ["S1"]
     assert w.last_data is not None and list(w.last_data.values.columns) == ["S1"]
     assert w.y_list.count() == 3
+

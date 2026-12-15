@@ -27,7 +27,7 @@ import pandas as pd
 
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PyQt6.QtCore import QSettings, QSize, Qt, QTimer
+from PyQt6.QtCore import QSettings, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTabBar,
     QTabWidget,
@@ -165,6 +166,55 @@ def _item_name(item: QListWidgetItem) -> str:
     name = item.data(Qt.ItemDataRole.UserRole)
     return name if isinstance(name, str) else item.text()
 
+
+
+class _TableHeading(QWidget):
+    """Heading of another table in the Series list: open/close arrow, name, X picker."""
+
+    toggled = pyqtSignal(bool)
+    x_changed = pyqtSignal(str)
+
+    def __init__(self, key: str, columns: list[str], x: str | None, is_open: bool,
+                 row_label: str) -> None:
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 3, 2, 3)
+        lay.setSpacing(2)
+        self.arrow = QToolButton()
+        self.arrow.setAutoRaise(True)
+        self.arrow.setCheckable(True)
+        self.arrow.setChecked(is_open)
+        self.arrow.setArrowType(Qt.ArrowType.DownArrow if is_open else Qt.ArrowType.RightArrow)
+        self.arrow.toggled.connect(self._toggled)
+        self.name = QLabel(key)
+        font = self.name.font()
+        font.setBold(True)
+        self.name.setFont(font)
+        self.name.setToolTip(key)
+        self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.name.setWordWrap(True)
+        self.name.setMinimumWidth(30)
+        self.x_combo = QComboBox()
+        self.x_combo.addItems([row_label, *columns])
+        self.x_combo.setCurrentText(x or row_label)
+        self.x_combo.setToolTip(f"X values for the series of {key}")
+        self.x_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.x_combo.setMinimumContentsLength(6)
+        self.x_combo.currentTextChanged.connect(self.x_changed.emit)
+        top = QHBoxLayout()
+        top.setSpacing(4)
+        top.addWidget(self.arrow)
+        top.addWidget(self.name, 1)
+        under = QHBoxLayout()
+        under.setContentsMargins(22, 0, 0, 0)
+        under.addWidget(QLabel("X values"))
+        under.addWidget(self.x_combo, 1)
+        lay.addLayout(top)
+        lay.addLayout(under)
+
+    def _toggled(self, on: bool) -> None:
+        self.arrow.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.toggled.emit(on)
 
 class MainWindow(QMainWindow):
     def __init__(self, registry: DatasetRegistry | None = None) -> None:
@@ -540,6 +590,8 @@ class MainWindow(QMainWindow):
         self.y_list = QListWidget()
         self.y_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.y_list.setMinimumHeight(130)
+        # headings of other tables fit the width (long file names are cut, not scrolled)
+        self.y_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.y_list.itemSelectionChanged.connect(self._mapping_changed)
         self.group_combo = QComboBox()
         self.group_combo.currentTextChanged.connect(self._mapping_changed)
@@ -548,14 +600,10 @@ class MainWindow(QMainWindow):
         form.addRow("Series (Y)", self.y_list)
         self.y_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.y_list.customContextMenuRequested.connect(self._y_list_menu)
-        # Series from other loaded files (CSV tables, .sif spectra) in this graph
-        self.add_file_btn = QPushButton("Add Series from Another File")
-        self.add_file_btn.setToolTip("Plot columns of another loaded file in this graph,\n"
-                                     "each against that file's own X values")
-        self.add_file_menu = QMenu(self.add_file_btn)
-        self.add_file_menu.aboutToShow.connect(self._fill_add_file_menu)
-        self.add_file_btn.setMenu(self.add_file_menu)
-        form.addRow(self.add_file_btn)
+        # Every open table is listed; series of other tables are picked the same
+        # way and drawn against that table's own X column (picker on its heading).
+        self._table_x: dict[str, str | None] = {}
+        self._table_open: dict[str, bool] = {}
         form.addRow("Group by", self.group_combo)
         # Bubble charts only: the column that sets bubble size.
         self.z_combo = QComboBox()
@@ -592,6 +640,7 @@ class MainWindow(QMainWindow):
         self.inspector_scroll.setWidgetResizable(True)
         self.inspector_scroll.setWidget(panel)
         self.inspector_scroll.setMinimumWidth(230)
+        self.inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def _populate_agg_menu(self) -> None:
         self.agg_menu.clear()
@@ -845,107 +894,119 @@ class MainWindow(QMainWindow):
         self._add_extra_file_items(key)
         self.data_label.setText(f"{key}: {summarize(df)}")
 
-    # -- series from other files ------------------------------------------
+    # -- series from other tables -----------------------------------------
+    # The Series list shows the graph's own table first, then every other open
+    # table under a heading with its own X picker. Ctrl/Shift-click picks series
+    # from any of them; each is drawn against its own table's X values.
+
+    def _default_table_x(self, key: str) -> str | None:
+        df = self.registry.get(key)
+        cols = [str(c) for c in df.columns]
+        if self.spec.x in cols:
+            return self.spec.x
+        return guess_x_column(df)
+
+    def table_x(self, key: str) -> str | None:
+        """X column used for series of other table ``key`` in this graph."""
+        if key in self.spec.extra_datasets:
+            return self.spec.extra_datasets[key]
+        if key not in self._table_x:
+            self._table_x[key] = self._default_table_x(key)
+        return self._table_x[key]
 
     def _add_extra_file_items(self, main_key: str) -> None:
-        """List each other file's columns under a heading in the Series list."""
+        """List each other open table's columns under a heading with an X picker."""
         if self.spec.dataset_key != main_key:
             return
-        for key, x in self.spec.extra_datasets.items():
-            if key == main_key or key not in self.registry:
-                continue
-            head = QListWidgetItem(f"{key}   (X: {x or ROW_INDEX})")
+        others = [k for k in self.registry.keys() if k != main_key]
+        self.y_list.setMinimumHeight(240 if others else 130)
+        if not others:
+            return
+        home = QListWidgetItem(main_key)
+        home.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        font = home.font()
+        font.setBold(True)
+        home.setFont(font)
+        home.setToolTip("This graph's own table (its X column is set under X values)")
+        self.y_list.insertItem(0, home)
+        for key in others:
+            df = self.registry.get(key)
+            x = self.table_x(key)
+            is_open = self._table_open.get(key, key in self.spec.extra_datasets)
+            head = QListWidgetItem()
             head.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            font = head.font()
-            font.setBold(True)
-            head.setFont(font)
             head.setData(Qt.ItemDataRole.UserRole + 1, key)
-            head.setToolTip("Right-click to change its X column or remove it from this graph")
+            head.setData(Qt.ItemDataRole.UserRole + 2, "heading")
             self.y_list.addItem(head)
-            for c in numeric_columns(self.registry.get(key)):
+            row = _TableHeading(key, [str(c) for c in df.columns], x, is_open, ROW_INDEX)
+            row.toggled.connect(lambda on, k=key: self.set_table_open(k, on))
+            row.x_changed.connect(lambda col, k=key: QTimer.singleShot(
+                0, lambda: self.set_table_x(k, col)))
+            head.setSizeHint(row.sizeHint())
+            self.y_list.setItemWidget(head, row)
+            for c in numeric_columns(df):
                 if c == x:
                     continue
                 item = QListWidgetItem("    " + c)
                 item.setData(Qt.ItemDataRole.UserRole, tagged(c, key))
                 item.setData(Qt.ItemDataRole.UserRole + 1, key)
+                item.setToolTip(f"{c} from {key}, against its X column {x or ROW_INDEX}")
                 self.y_list.addItem(item)
+                item.setHidden(not is_open)
 
-    def _fill_add_file_menu(self) -> None:
-        m = self.add_file_menu
-        m.clear()
-        main = self.dataset_combo.currentText()
-        others = [k for k in self.registry.keys() if k != main]
-        for key in others:
-            act = m.addAction(key, lambda k=key: self.add_extra_dataset(k))
-            act.setEnabled(key not in self.spec.extra_datasets)
-        if not others:
-            m.addAction("Open another file first (File › Open)").setEnabled(False)
+    def set_table_open(self, key: str, on: bool) -> None:
+        """Show or hide the columns of other table ``key`` in the Series list."""
+        self._table_open[key] = on
+        for i in range(self.y_list.count()):
+            item = self.y_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole + 1) == key and \
+                    item.data(Qt.ItemDataRole.UserRole + 2) != "heading":
+                item.setHidden(not on)
 
-    def add_extra_dataset(self, key: str, x: str | None = "auto") -> None:
-        """Draw series of loaded dataset ``key`` in this graph too, against its
-        column ``x`` (None = row number; "auto" = ask, suggesting a match)."""
-        main = self.spec.dataset_key
-        if key not in self.registry or key == main or main not in self.registry:
-            return
-        df = self.registry.get(key)
-        cols = [str(c) for c in df.columns]
-        if x == "auto":
-            x = self._ask_extra_x(key, cols)
-            if x == "cancel":
-                return
-        self.spec.extra_datasets[key] = x
-        link_error_columns(self.spec, key, df)
-        new = [tagged(c, key) for c in numeric_columns(df)
-               if c != x and c not in AXIS_COLUMNS and not is_error_column(cols, c)][:8]
-        self.spec.y = list(dict.fromkeys([*self.spec.y, *new]))
-        self._sync_widgets_from_spec()
-        self.render()
-        self.render_label.setText(f"Added {len(new)} series from {key}")
-
-    def ask_extra_x(self, key: str, cols: list[str], suggested: str | None) -> str | None:
-        """X column of another file: a column, None (row number) or "cancel"
-        (tests replace this)."""
-        items = [ROW_INDEX, *cols]
-        current = items.index(suggested) if suggested in items else 0
-        choice, ok = QInputDialog.getItem(
-            self, "Add Series from Another File",
-            f"X values of {key}\n(each file keeps its own X values):", items, current, False)
-        if not ok:
-            return "cancel"
-        return None if choice == ROW_INDEX else choice
-
-    def _ask_extra_x(self, key: str, cols: list[str]) -> str | None:
-        df = self.registry.get(key)
-        main_x = self.spec.x
-        suggested = main_x if main_x in cols else guess_x_column(df)
-        return self.ask_extra_x(key, cols, suggested)
-
-    def change_extra_x(self, key: str) -> None:
-        if key not in self.spec.extra_datasets or key not in self.registry:
-            return
-        x = self._ask_extra_x(key, [str(c) for c in self.registry.get(key).columns])
-        if x == "cancel":
-            return
-        self.spec.extra_datasets[key] = x
-        self.spec.y = [c for c in self.spec.y if c != tagged(x, key)] if x else self.spec.y
-        self._sync_widgets_from_spec()
-        self.render()
-
-    def remove_extra_dataset(self, key: str) -> None:
-        drop_dataset(self.spec, key)
+    def set_table_x(self, key: str, x: str | None) -> None:
+        """Use column ``x`` (None = row number) of table ``key`` as its X values."""
+        if x == ROW_INDEX:
+            x = None
+        self._table_x[key] = x
+        if key in self.spec.extra_datasets:
+            self.spec.extra_datasets[key] = x
+            if x:
+                self.spec.y = [c for c in self.spec.y if c != tagged(x, key)]
         self._sync_widgets_from_spec()
         self.render()
 
     def _y_list_menu(self, pos) -> None:
         item = self.y_list.itemAt(pos)
         key = item.data(Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        if not key:
+            return
         m = QMenu(self)
-        if key:
-            m.addAction(f"Change X Column of {key}…", lambda: self.change_extra_x(key))
-            m.addAction(f"Remove {key} from This Graph", lambda: self.remove_extra_dataset(key))
-            m.addSeparator()
-        m.addMenu(self.add_file_menu).setText("Add Series from Another File")
+        m.addAction(f"Select All Series of {key}", lambda: self._select_table(key, True))
+        m.addAction(f"Clear Series of {key}", lambda: self._select_table(key, False))
         m.exec(self.y_list.viewport().mapToGlobal(pos))
+
+    def _select_table(self, key: str, on: bool) -> None:
+        df = self.registry.get(key)
+        cols = [str(c) for c in df.columns]
+        self._updating = True
+        for i in range(self.y_list.count()):
+            item = self.y_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole + 1) == key and \
+                    item.data(Qt.ItemDataRole.UserRole + 2) != "heading":
+                col = _item_name(item)[: -len(f" ({key})")]
+                item.setSelected(on and not is_error_column(cols, col) and col not in AXIS_COLUMNS)
+        self._updating = False
+        self._mapping_changed()
+
+    def _extra_tables_from_selection(self) -> dict[str, str | None]:
+        """Other tables with a selected series, each with its X column."""
+        keys = []
+        for i in range(self.y_list.count()):
+            item = self.y_list.item(i)
+            key = item.data(Qt.ItemDataRole.UserRole + 1)
+            if key and item.isSelected() and key not in keys:
+                keys.append(key)
+        return {k: self.table_x(k) for k in keys if k in self.registry}
 
     def _dataset_changed(self, key: str, keep_selection: bool = False) -> None:
         if self._updating or key not in self.registry:
@@ -1019,8 +1080,9 @@ class MainWindow(QMainWindow):
 
     def _selected_y(self) -> list[str]:
         # Keep column order rather than click order.
-        return [_item_name(self.y_list.item(i)) for i in range(self.y_list.count())
-                if self.y_list.item(i).isSelected()]
+        items = [self.y_list.item(i) for i in range(self.y_list.count())]
+        return [_item_name(it) for it in items if it.isSelected()
+                and it.data(Qt.ItemDataRole.UserRole + 1) in (None, *self.registry.keys())]
 
     def _mapping_changed(self, *_args) -> None:
         if self._updating:
@@ -1039,6 +1101,12 @@ class MainWindow(QMainWindow):
         s.z = None if z in ("", LAST_SERIES) else z
         s.dataset_key = self.dataset_combo.currentText() or None
         s.x = None if x in ("", ROW_INDEX) else x
+        extras = self._extra_tables_from_selection()
+        for k in extras:
+            if k not in s.extra_datasets:  # first series from it: link its stdev columns
+                link_error_columns(s, k, self.registry.get(k))
+                self._table_open[k] = True
+        s.extra_datasets = extras
         s.y = y
         s.group = None if group in ("", NONE) else group
         s.transforms["aggregate"] = self.agg_combo.currentText()
@@ -1940,8 +2008,10 @@ class MainWindow(QMainWindow):
 
     def _data_edited(self, key: str) -> None:
         self._set_dirty()
-        if key in self.spec.extra_datasets and self.spec.dataset_key in self.registry:
-            self._dataset_changed(self.spec.dataset_key, keep_selection=True)
+        if key != self.spec.dataset_key and self.spec.dataset_key in self.registry:
+            self._sync_widgets_from_spec()  # another table's columns changed
+            if key in self.spec.extra_datasets:
+                self.render()
             return
         if key != self.dataset_combo.currentText():
             return
@@ -1963,9 +2033,13 @@ class MainWindow(QMainWindow):
         if self.dataset_combo.currentText() == key or self.dataset_combo.count() == 1:
             self.dataset_combo.setCurrentText(key)
             self._dataset_changed(key)
+        elif self.spec.dataset_key in self.registry:
+            self._sync_widgets_from_spec()  # list the new table under the graph's own
 
     def _dataset_removed(self, key: str) -> None:
         self._set_dirty()
+        self._table_x.pop(key, None)
+        self._table_open.pop(key, None)
         if any(key in (g.spec.get("extra_datasets") or {}) for g in self.graphs):
             self._stash_graph()
             for doc in self.graphs:
@@ -1990,9 +2064,13 @@ class MainWindow(QMainWindow):
             else:
                 self._deselect()
                 self.render()
+        elif self.spec.dataset_key in self.registry:
+            self._sync_widgets_from_spec()  # the table's heading leaves the Series list
 
     def _column_renamed(self, key: str, old: str, new: str) -> None:
         """Keep every graph pointing at a column after it is renamed."""
+        if self._table_x.get(key) == old:
+            self._table_x[key] = new
         self._stash_graph()
         for doc in self.graphs:
             if doc.spec.get("dataset_key") == key:
